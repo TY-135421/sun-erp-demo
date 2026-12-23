@@ -4,11 +4,29 @@
 @media(max-width:960px){aside{position:static;width:100%;height:auto;padding:12px}nav{display:flex;overflow:auto}nav button{white-space:nowrap}aside small{display:none}main{margin:0;padding:14px}.cards,.charts{gap:9px;grid-template-columns:repeat(2,1fr)}.charts{grid-template-columns:1fr}section{padding:13px}.filters>*{font-size:12px;padding:8px}}
 button:disabled,select:disabled{background:#e7ebf2;color:#65768e;cursor:default;border-color:transparent}
 .empty{text-align:center;padding:32px 8px;color:#697b91}.hint{margin-bottom:16px;border-left:4px solid #ed671e}.hint p{margin:5px 0}.charts section{min-height:180px}nav button:focus-visible{outline:2px solid orange}
+[hidden]{display:none!important}
+#gate{min-height:100dvh;display:grid;place-items:center;background:radial-gradient(ellipse at 13% 85%,#294664,transparent 65%),#101d31;padding:20px}
+#panel{display:grid;grid-template-columns:1fr 1fr;max-width:900px;width:100%;border-radius:22px;overflow:hidden;box-shadow:0 24px 80px #06132980}
+#brand{background:linear-gradient(155deg,#28445f,#112039);padding:46px;color:white;position:relative;overflow:hidden}
+#brand:after{content:"";position:absolute;width:235px;height:235px;bottom:-73px;right:13%;border-radius:50%;background:linear-gradient(#ffc075,#f26920);box-shadow:0 0 0 27px #ffc99a13,0 0 0 58px #ffc99a0d,0 0 0 94px #ffc99a09}
+#brand h2{font-size:28px;margin-top:62px}#brand span{color:#bed0e6;letter-spacing:3px}
+#login{background:white;padding:48px 42px;display:grid;gap:18px}
+#login input{width:100%;cursor:text;padding:13px}#login label{display:grid;gap:8px}#login .primary{padding:13px;font-weight:bold;font-size:16px}
+#login label div{position:relative}#login #pass{padding-right:65px}
+#eye{position:absolute;right:5px;top:4px;border:none;color:#506681}
+#msg{min-height:22px;color:#af4013;line-height:1.6}
+@media(max-width:730px){#panel{grid-template-columns:1fr}#brand{padding:22px}#brand h2,#brand span{display:none}#brand:after{width:100px;height:100px;bottom:-52px}#login{padding:30px 22px}}
 </style>
-<aside><strong><i>☀</i> 太阳 ERP</strong><small>跨境电商 · 工作台</small><nav></nav></aside>
-<main><header><h1></h1><div class="row"><em>数据未接入 · 美区</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button></div></header>
+<div id="gate"><div id="panel"><div id="brand"><strong><i>☀</i> 太阳 ERP</strong><h2>跨境电商运营工作台</h2><span>SUN ERP　 /　运营管理</span></div>
+<form id="login" method="post" onsubmit="return false">
+<strong>登录工作台</strong><small>请使用已授权的 ERP 账号</small>
+<label>邮箱地址<input type="email" id="mail" autocomplete="username" required placeholder="请输入邮箱"></label>
+<label>登录密码<div><input type="password" id="pass" autocomplete="current-password" required placeholder="请输入 ERP 密码"><button id="eye" type="button">显示</button></div></label>
+<button id="enter" class="primary" disabled>登录</button><div id="msg" role="status">正在检查连接…</div></form></div></div>
+<div id="workspace" hidden><aside><strong><i>☀</i> 太阳 ERP</strong><small>跨境电商 · 工作台</small><nav></nav></aside>
+<main><header><h1></h1><div class="row"><em>数据未接入 · 美区</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
 <div class="row filters"><select disabled id="shop" aria-label="店铺"><option>尚未绑定店铺</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
-<div id="view"></div><section id="detail"></section><footer>太阳 ERP　·　北京时间　·　当前页面公开访问，请勿在公开仓库中保存经营数据或密钥。</footer></main>
+<div id="view"></div><section id="detail"></section><footer>太阳 ERP　·　北京时间　·　管理员工作台</footer></main></div>
 <script>
 const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOString().slice(0,10),last=Date.parse(iso(Date.now()+8*3600000))-day
 const pages=['运营总览','销售管理','商品管理','市场调研','库存管理','备货管理','财务管理','推广管理','风控管理','系统设置'],colors=['#f67531','#396ae4','#16ada1','#9574e6']
@@ -51,7 +69,7 @@ function render(){
  if(page===5||settings)html+='<section><h2>备货参数</h2><div class="row"><label>到仓周期（天）<input id="lead" type="number" min="1" max="365" value="'+lead+'"></label><label>安全天数<input id="safe" type="number" min="0" max="365" value="'+safe+'"></label><button onclick="applyDays()">临时应用</button></div><p>仅本页有效，刷新后恢复默认。未接入销量和库存，暂不计算建议量。</p></section>'
  $('view').innerHTML=html
  if(settings){
-  detail.innerHTML='<h2>数据接入步骤</h2><p>第一步　配置私有访问、身份验证和数据库。当前站点公开，尚未接入后台。</p><p>第二步　在私有环境中授权店铺，核对商品、订单和结算字段。</p><p>第三步　核对首日数据，再开启定时同步和通知。</p><button onclick="go(0)">返回运营总览</button>';return
+  detail.innerHTML='<h2>数据接入步骤</h2><p>第一步　已通过管理员身份验证。经营数据尚未接入。</p><p>第二步　在私有环境中授权店铺，核对商品、订单和结算字段。</p><p>第三步　核对首日数据，再开启定时同步和通知。</p><button onclick="go(0)">返回运营总览</button>';return
  }
  let columns=fields[page].replace('|销售额|','|'+mode+'|')
  if(page===1&&$('mode').selectedIndex)columns='SKU ID|SKU货号|有效件数|商品回款|补贴|结算扣减|实际销售额'
@@ -60,4 +78,52 @@ function render(){
 }
 function applyDays(){let l=$('lead').valueAsNumber,t=$('safe').valueAsNumber;if(!Number.isInteger(l)||!Number.isInteger(t)||l<1||t<0||l>365||t>365)return alert('请填写范围内的整数');lead=l;safe=t;render()}
 range();go(0)
+const host='https://uruanwmuriyjbnxezriu.supabase.co'
+const key='sb_publishable_K4Non1GVILzPW9q2tsKpXA_aplpsoGG'
+const slot='sun-erp.session'
+let session=null,busy=false,timer
+function note(t){$('msg').textContent=t}
+function lock(t){
+ clearTimeout(timer);session=null;sessionStorage.removeItem(slot)
+ $('workspace').hidden=true;$('gate').hidden=false;$('login').reset()
+ $('pass').type='password';$('eye').textContent='显示';note(t)
+}
+async function api(path,token,body){
+ const headers={apikey:key}
+ if(token)headers.Authorization='Bearer '+token
+ const res=await fetch(host+path,{method:body?'POST':'GET',headers:{...headers,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)})
+ if(!res.ok)throw new Error(String(res.status))
+ return res.status===204?null:res.json()
+}
+async function verify(credentials){
+ if(busy)return
+ busy=true;$('enter').disabled=true;$('exit').disabled=true
+ note('正在验证身份与权限…')
+ try{
+ let current=session||JSON.parse(sessionStorage.getItem(slot)||'null')
+ if(credentials)current=await api('/auth/v1/token?grant_type=password',null,credentials)
+ if(!current){note('');return}
+ if(current.expires_at*1000<Date.now()+90000)current=await api('/auth/v1/token?grant_type=refresh_token',null,{refresh_token:current.refresh_token})
+ if(!current.access_token||!current.user?.id)throw Error('401')
+ const rows=await api('/rest/v1/erp_user_roles?select=user_id,role,enabled&user_id=eq.'+encodeURIComponent(current.user.id),current.access_token)
+ if(rows.length!==1||rows[0].user_id!==current.user.id||rows[0].enabled!==true||rows[0].role!=='super_admin'){
+ lock('此账号未获管理员授权或已停用。');return
+ }
+ session=current;sessionStorage.setItem(slot,JSON.stringify(current));$('pass').value=''
+ $('gate').hidden=true;$('workspace').hidden=false
+ clearTimeout(timer);timer=setTimeout(()=>verify(),60000)
+ }catch(e){
+ lock(e.message==='400'&&credentials?'邮箱或密码有误，或账号暂不可用。':e.message==='429'?'尝试过于频繁，请稍后再试。':e.message==='403'?'权限校验失败，请检查数据库授权。':!credentials&&['400','401'].includes(e.message)?'登录已过期，请重新登录。':'连接或验证失败，请检查网络和项目配置。')
+ }finally{busy=false;$('enter').disabled=false;$('exit').disabled=false}
+}
+$('eye').onclick=()=>{const show=$('pass').type==='password';$('pass').type=show?'text':'password';$('eye').textContent=show?'隐藏':'显示'}
+$('login').onsubmit=e=>{e.preventDefault();verify({email:$('mail').value.trim(),password:$('pass').value})}
+$('exit').onclick=async()=>{
+ const token=session?.access_token;lock('正在退出…');$('enter').disabled=true
+ try{await api('/auth/v1/logout?scope=local',token,{});note('已退出登录。')}catch{note('本页已退出，服务器注销未确认。')}
+ $('enter').disabled=false
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)verify()})
+if(sessionStorage.getItem(slot))verify()
+else api('/auth/v1/settings').then(o=>note(o.external?.email?'':'请检查邮箱登录配置。')).catch(()=>note('未能确认认证服务连接，请检查网络或项目配置。')).finally(()=>{$('enter').disabled=false})
 </script></html>
