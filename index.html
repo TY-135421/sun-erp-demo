@@ -24,14 +24,14 @@ button:disabled,select:disabled{background:#e7ebf2;color:#65768e;cursor:default;
 <label>登录密码<div><input type="password" id="pass" autocomplete="current-password" required placeholder="请输入 ERP 密码"><button id="eye" type="button">显示</button></div></label>
 <button id="enter" class="primary" disabled>登录</button><div id="msg" role="status">正在检查连接…</div></form></div></div>
 <div id="workspace" hidden><aside><strong><i>☀</i> 太阳 ERP</strong><small>跨境电商 · 工作台</small><nav></nav></aside>
-<main><header><h1></h1><div class="row"><em>数据未接入 · 美区</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
+<main><header><h1></h1><div class="row"><em>经营数据未接入</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
 <div class="row filters"><select disabled id="shop" aria-label="店铺"><option>尚未绑定店铺</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
 <div id="view"></div><section id="detail"></section><footer>太阳 ERP　·　北京时间　·　管理员工作台</footer></main></div>
 <script>
 const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOString().slice(0,10),last=Date.parse(iso(Date.now()+8*3600000))-day
-const pages=['运营总览','销售管理','商品管理','市场调研','库存管理','备货管理','财务管理','推广管理','风控管理','系统设置'],colors=['#f67531','#396ae4','#16ada1','#9574e6']
+const pages=['运营总览','销售管理','商品管理','市场调研','库存管理','备货管理','财务管理','推广管理','风控管理','系统设置','店铺管理'],colors=['#f67531','#396ae4','#16ada1','#9574e6']
 let page=0,lead=40,safe=7
-document.querySelector('nav').innerHTML=pages.map((p,i)=>'<button onclick="go('+i+')"><i>'+['◫','▤','◇','◎','▦','◷','▣','↗','△','⚙'][i]+'</i>　'+p+'</button>').join('')
+document.querySelector('nav').innerHTML=pages.map((p,i)=>'<button onclick="go('+i+')"><i>'+['◫','▤','◇','◎','▦','◷','▣','↗','△','⚙','▥'][i]+'</i>　'+p+'</button>').join('')
 function go(i){page=i;document.querySelectorAll('nav button').forEach((b,j)=>b.classList.toggle('on',i===j));document.querySelector('h1').textContent=pages[i];render()}
 for(const id of ['start','end']){$(id).max=iso(last);$(id).min=iso(last-364*day);$(id).onchange=()=>{$('period').value=0;render()}}
 function range(){if(+$('period').value){$('end').value=iso(last);$('start').value=iso(last-($('period').value-1)*day)}render()}
@@ -50,10 +50,11 @@ const fields=[
 const sources=['订单与结算','订单与结算','商品资料','调研记录','库存快照','库存与销量','成本与结算','推广账单','违规记录']
 function render(){
  const a=$('start'),z=$('end'),mode=$('mode').value
- const settings=page===9
+ const settings=page>=9
  document.querySelector('.filters').hidden=settings
  document.querySelector('.filters').style.display=settings?'none':'flex'
  $('download').hidden=settings
+ if(page===10){$('view').innerHTML='';showStores();return}
  $('mode').hidden=![0,1,6,7].includes(page)
  $('view').innerHTML=''
  const detail=$('detail')
@@ -62,7 +63,7 @@ function render(){
  }
  let html=''
  if(page===0){
-  html='<section class="hint"><strong>等待首次同步</strong><p>店铺尚未绑定，指标暂用 — 表示。完成私有部署和店铺授权后，才能同步经营数据。</p><button onclick="go(9)">查看接入步骤 →</button></section>'
+  html='<section class="hint"><strong>等待首次同步</strong><p>经营数据尚未同步，指标暂用 — 表示。登记店铺后还需单独完成平台授权。</p><button onclick="go(10)">管理店铺 →</button></section>'
   html+='<div class="cards">'+[mode,'有效订单','销售件数','推广费比'].map((t,i)=>'<section class="card" style="--c:'+colors[i]+'">'+t+'<b>—</b><small>未接入</small></section>').join('')+'</div>'
   html+='<div class="charts"><section><h2>'+mode+'趋势 · 元</h2><div class="empty">等待销售数据</div></section><section><h2>销售件数占比</h2><div class="empty">等待商品销量</div></section></div>'
  }
@@ -77,6 +78,77 @@ function render(){
  detail.innerHTML='<h2>'+(page?pages[page]:'商品销售明细')+'</h2><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody></tbody></table><div class="empty">'+sources[page]+'尚未接入，暂无可显示或导出的记录</div>'
 }
 function applyDays(){let l=$('lead').valueAsNumber,t=$('safe').valueAsNumber;if(!Number.isInteger(l)||!Number.isInteger(t)||l<1||t<0||l>365||t>365)return alert('请填写范围内的整数');lead=l;safe=t;render()}
+let stores=[],loadStatus='',generation=0
+const storeFields={platform:'平台',name:'店铺名称',market:'站点',model:'经营模式',currency:'结算币种',platform_id:'平台店铺 ID',company:'经营主体',manager:'负责人'}
+const endpoint='/rest/v1/erp_stores'
+async function loadStores(){
+ if(!session)return
+ const seq=++generation
+ loadStatus='正在读取店铺…'
+ if(page===10)showStores()
+ try{
+ const data=await api(endpoint+'?select=id,platform,name,market,model,currency,platform_id,company,manager,active&order=name.asc',session.access_token)
+ if(seq!==generation)return
+ stores=data;loadStatus=''
+ const select=$('shop'),selected=select.value,active=data.filter(x=>x.active)
+ select.replaceChildren(new Option(active.length?'全部店铺':'暂无启用店铺',''))
+ for(const row of active)select.add(new Option([row.platform,row.name,row.market].join(' · '),row.id))
+ select.disabled=!active.length
+ if(active.some(x=>x.id===selected))select.value=selected
+ }catch(e){
+ if(seq!==generation)return
+ loadStatus=e.message==='404'?'等待初始化店铺表 erp_stores。执行 02 脚本后点击刷新。':'读取失败，请检查网络、登录状态和店铺表权限。'
+ $('shop').replaceChildren(new Option('店铺未载入',''));$('shop').disabled=true;stores=[]
+ }
+ if(page===10)showStores()
+}
+function showStores(){
+ const d=$('detail')
+ d.innerHTML='<header><strong>店铺档案</strong><div class="row"><button onclick="loadStores()">刷新</button><button class="primary" id="createStore">＋ 新增店铺</button></div></header><p>登记仅保存基础资料。平台授权和订单同步尚未接入，请勿填写密码或密钥。</p>'
+ $('createStore').disabled=!!loadStatus
+ $('createStore').onclick=()=>editStore({})
+ if(loadStatus||!stores.length){const box=document.createElement('div');box.className='empty';box.textContent=loadStatus||'暂无店铺，点击「新增店铺」登记第一家店。';d.append(box);return}
+ const table=document.createElement('table')
+ const head=table.createTHead().insertRow()
+ for(const title of [...Object.values(storeFields),'状态','授权','同步','最近同步','操作']){
+ const th=document.createElement('th');th.textContent=title;head.append(th)}
+ const body=table.createTBody()
+ for(const item of stores){
+ const r=body.insertRow()
+ for(const val of [...Object.keys(storeFields).map(k=>item[k]),item.active?'启用':'停用','未接入','待接入','—'])r.insertCell().textContent=val||'—'
+ const edit=document.createElement('button');edit.textContent='编辑';edit.onclick=()=>editStore(item);r.insertCell().append(edit)
+ }
+ d.append(table)
+}
+function editStore(item){
+ const d=$('detail')
+ d.innerHTML='<h2>'+(item.id?'编辑店铺':'新增店铺')+'</h2><p>带 * 为必填项。结算币种使用三位字母代码。请勿填写密码或密钥。</p><form id="storeForm"><div id="inputs" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:18px"></div><p><label>店铺状态<select name="active"><option value="true">启用</option><option value="false">停用</option></select></label></p><div class="row"><button class="primary" id="saveStore">保存到云端</button><button type="button" onclick="showStores()">取消</button><span id="feedback" role="status"></span></div></form>'
+ const form=$('storeForm')
+ form.elements.active.value=String(item.active!==false)
+ for(const [k,v] of Object.entries(storeFields)){
+ const label=document.createElement('label'),field=document.createElement('input')
+ field.required=['platform','name','market','model','currency'].includes(k)
+ field.name=k;field.value=item[k]||'';field.maxLength=120;field.style.minWidth='0'
+ if(k==='currency')field.pattern='[A-Za-z]{3}'
+ label.textContent=v+(field.required?' *':'');label.append(field);$('inputs').append(label)
+ }
+ form.onsubmit=async e=>{
+ e.preventDefault()
+ if(!session||$('saveStore').disabled)return
+ const data={}
+ for(const k of Object.keys(storeFields)){
+ const input=form.elements[k];data[k]=input.value.trim()||null
+ if(input.required&&!data[k]){input.focus();return}
+ }
+ data.currency=data.currency.toUpperCase();data.active=form.elements.active.value==='true'
+ $('saveStore').disabled=true
+ try{
+ const res=await fetch(host+endpoint+(item.id?'?id=eq.'+encodeURIComponent(item.id):''),{method:item.id?'PATCH':'POST',headers:{apikey:key,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json',Prefer:'return=representation'},body:JSON.stringify(data),signal:AbortSignal.timeout(15000),redirect:'error'})
+ if(!res.ok|| (await res.json()).length!==1)throw Error(String(res.status))
+ if(form.isConnected)await loadStores()
+ }catch(err){if(form.isConnected){$('feedback').textContent=err.message==='409'?'同平台、同站点的店铺名称或 ID 重复。':'保存未确认，请刷新列表核对记录和权限。';$('saveStore').disabled=false}}
+ }
+}
 range();go(0)
 const host='https://uruanwmuriyjbnxezriu.supabase.co'
 const key='sb_publishable_K4Non1GVILzPW9q2tsKpXA_aplpsoGG'
@@ -84,6 +156,7 @@ const slot='sun-erp.session'
 let session=null,busy=false,timer
 function note(t){$('msg').textContent=t}
 function lock(t){
+ stores=[];loadStatus='';generation++;$('detail').replaceChildren();$('shop').replaceChildren();$('shop').disabled=true;go(0);
  clearTimeout(timer);session=null;sessionStorage.removeItem(slot)
  $('workspace').hidden=true;$('gate').hidden=false;$('login').reset()
  $('pass').type='password';$('eye').textContent='显示';note(t)
@@ -109,7 +182,7 @@ async function verify(credentials){
  if(rows.length!==1||rows[0].user_id!==current.user.id||rows[0].enabled!==true||rows[0].role!=='super_admin'){
  lock('此账号未获管理员授权或已停用。');return
  }
- session=current;sessionStorage.setItem(slot,JSON.stringify(current));$('pass').value=''
+ const entering=!session;session=current;if(entering)loadStores();sessionStorage.setItem(slot,JSON.stringify(current));$('pass').value=''
  $('gate').hidden=true;$('workspace').hidden=false
  clearTimeout(timer);timer=setTimeout(()=>verify(),60000)
  }catch(e){
