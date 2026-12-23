@@ -24,8 +24,8 @@ button:disabled,select:disabled{background:#e7ebf2;color:#65768e;cursor:default;
 <label>登录密码<div><input type="password" id="pass" autocomplete="current-password" required placeholder="请输入 ERP 密码"><button id="eye" type="button">显示</button></div></label>
 <button id="enter" class="primary" disabled>登录</button><div id="msg" role="status">正在检查连接…</div></form></div></div>
 <div id="workspace" hidden><aside><strong><i>☀</i> 太阳 ERP</strong><small>跨境电商 · 工作台</small><nav></nav></aside>
-<main><header><h1></h1><div class="row"><em>经营数据未接入</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
-<div class="row filters"><select disabled id="shop" aria-label="店铺"><option>尚未绑定店铺</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
+<main><header><h1></h1><div class="row"><em>手动导入 · 未自动同步</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
+<div class="row filters"><select disabled id="shop" aria-label="店铺"><option>尚未绑定店铺</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="365">近一年</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
 <div id="view"></div><section id="detail"></section><footer>太阳 ERP　·　北京时间　·　管理员工作台</footer></main></div>
 <script type="text/plain" id="sql07">-- 07-太阳ERP订单导入（仅创建接口，不导入订单）
 begin;
@@ -188,7 +188,7 @@ function importPanel(){
  save.onclick=async()=>{
  if(!confirm('确认文件属于 '+title+'？将写入正式订单表。'))return
  busy(true);save.disabled=true
- try{const a=await rpc(true);note.textContent='云端已处理　'+title+' ｜ '+summary(a)+'。请用 06 查询核对。';list.replaceChildren()}
+ try{const a=await rpc(true);note.textContent='云端已处理　'+title+' ｜ '+summary(a)+'。请用 06 查询核对。';list.replaceChildren();sales08()}
  catch{note.textContent='导入未确认，请用 06 核对，重新预览后再操作。'}
  finally{busy(false)}
  }
@@ -217,7 +217,128 @@ const fields=[
 '商品|推广费|有效件数|单件分摊|费比|销售额 / 推广费',
 '日期|店铺|商品|违规类型|罚款|状态','']
 const sources=['订单与结算','订单与结算','商品资料','调研记录','库存快照','库存与销量','成本与结算','推广账单','违规记录']
+let epoch=0
+function summarize(orders){
+ const groups=new Map(),daily=new Map()
+ let valid=0,cancel=0,pieces=0,price=0,unknown=0,total=0
+ const cents=n=>n==null?NaN:Math.round(n*100)
+ for(const o of orders){
+ const off=o.order_status==='已取消',items=o.erp_order_items
+ if(!items?.length)throw Error('缺少明细')
+ if(off)cancel++;else valid++
+ const day=new Date(Date.parse(o.order_time)+28800000).toISOString().slice(0,10)
+ let amount=off?0:cents(o.estimated_subsidy_cny)
+ for(const i of items){
+ const k=JSON.stringify([i.sku_id,i.sku_code])
+ if(!groups.has(k))groups.set(k,{i,v:new Set(),c:new Set(),n:0,m:0,g:0,s:0,h:0,t:0})
+ const a=groups.get(k)
+ if(i.declared_price_cny==null)price++
+ if(i.quantity==null)unknown++
+ if(off||i.cancelled_quantity>0){
+ a.c.add(o.id);a.m+=i.cancelled_quantity??NaN;a.h+=cents(i.estimated_cancelled_income_cny)
+ a.t+=items.length===1?cents(o.estimated_cancelled_subsidy_cny):NaN
+ }
+ if(!off){
+ a.v.add(o.id);pieces+=i.valid_quantity??NaN;a.n+=i.valid_quantity??NaN
+ a.g+=cents(i.estimated_goods_income_cny);amount+=cents(i.estimated_goods_income_cny)
+ a.s+=items.length===1?cents(o.estimated_subsidy_cny):NaN
+ }
+ }
+ total+=amount;daily.set(day,(daily.get(day)??0)+amount)
+ }
+ return {groups:[...groups.values()].sort((a,b)=>b.n-a.n),valid,cancel,pieces,price,unknown,total,daily}
+}
+async function sales08(){
+ const stamp=++epoch,root=$('detail'),dl=$('download'),sid=$('shop').value,start=$('start').value,end=$('end').value
+ const actual=$('mode').selectedIndex===1
+ dl.disabled=true;dl.onclick=null
+ root.textContent='正在读取云端订单…'
+ if(!page)$('view').replaceChildren()
+ if(!session||loadStatus||!stores.length){root.textContent=loadStatus||'等待载入店铺';return}
+ const active=stores.filter(s=>s.active&&(!sid||s.id===sid))
+ if(!active.length){root.textContent='暂无启用店铺';return}
+ try{
+ const rows=[]
+ const q=new URLSearchParams({select:'id,store_id,po_number,order_time,order_status,fulfillment_type,tracking_number,estimated_subsidy_cny,estimated_cancelled_subsidy_cny,erp_order_items(sku_id,sku_code,spu_id,product_name,quantity,valid_quantity,cancelled_quantity,declared_price_cny,estimated_goods_income_cny,estimated_cancelled_income_cny)',store_id:'in.('+active.map(s=>s.id).join(',')+')',order:'id.asc',limit:'500'})
+ q.append('order_time','gte.'+start+'T00:00:00+08:00')
+ q.append('order_time','lt.'+new Date(Date.parse(end+'T00:00:00+08:00')+86400000).toISOString())
+ for(;;){
+ const batch=await api('/rest/v1/erp_orders?'+q,session.access_token)
+ if(stamp!==epoch)return
+ if(!batch.length)break
+ rows.push(...batch);q.set('id','gt.'+batch.at(-1).id)
+ }
+ rows.sort((a,b)=>Date.parse(b.order_time)-Date.parse(a.order_time))
+ const {groups,valid,cancel,pieces,price,unknown,total,daily}=summarize(rows)
+ const fmt=n=>Number.isFinite(n)?(n/100).toFixed(2):'待补充',num=n=>Number.isFinite(n)?n:'待核实'
+ const el=(p,t,v)=>{const x=document.createElement(t);p.append(x);if(v!=null)x.textContent=v;return x}
+ root.replaceChildren()
+ const panel=page?root:el($('view'),'section')
+ const bar=el(panel,'header')
+ el(bar,'strong','已导入订单 '+rows.length+' 笔　·　有效 '+valid+'　·　取消 '+cancel+'　·　有效件数 '+num(pieces))
+ el(bar,'button','刷新订单').onclick=sales08
+ el(panel,'p','按北京时间下单日期统计，仅含已导入批次。申报价格待补 '+price+' 条，购买件数待核实 '+unknown+' 条。'+(actual?'实际结算尚未接入。':'预估销售额仅汇总有效商品回款和补贴，取消金额单列。'))
+ if(!rows.length){el(root,'p','所选时间没有已导入订单，可扩大日期范围。');return}
+ if(!page){
+ const cards=el($('view'),'div');cards.className='cards'
+ ;[[$('mode').value,actual?'待结算':fmt(total)],['有效订单',valid],['销售件数',num(pieces)],['推广费比','待接入']].forEach(([l,v],i)=>{const card=el(cards,'section',l);card.className='card';card.style.setProperty('--c',colors[i]);el(card,'b',v)})
+ const charts=el($('view'),'div');charts.className='charts'
+ const trend=el(charts,'section'),pie=el(charts,'section')
+ el(trend,'h2',$('mode').value+'趋势 · 元')
+ const max=Math.max(1,...[...daily.values()].filter(Number.isFinite))
+ trend.style.cssText=pie.style.cssText='max-height:340px;overflow:auto'
+ for(const [d,n] of [...daily].reverse()){
+ const line=el(trend,'p',d+'　'+(actual?'待结算':fmt(n)))
+ if(!actual&&Number.isFinite(n)){const b=el(line,'span');b.style.cssText='display:block;border-radius:5px;background:#396ae4;height:6px;width:'+100*n/max+'%'}
+ }
+ el(pie,'h2','销售件数占比')
+ if(pieces>0){
+ let pos=0
+ const ring=el(pie,'div'),stops=[]
+ ring.style.cssText='float:left;width:120px;height:120px;border-radius:50%;margin:8px 22px 12px 0;mask:radial-gradient(transparent 46%,black 47%)'
+ groups.filter(g=>g.n>0).forEach((g,j)=>{const color='hsl('+j*137.5+' 65% 47%)',to=pos+100*g.n/pieces
+ stops.push(color+' '+pos+'% '+to+'%');pos=to
+ const l=el(pie,'p',(g.i.sku_code||g.i.sku_id)+'　'+g.n+' 件 · '+(100*g.n/pieces).toFixed(1)+'%');l.style.color=color})
+ ring.style.background='conic-gradient('+stops.join(',')+')'
+ }else el(pie,'p','暂无可统计件数')
+ }
+ function grid(headers,data){
+ const wrap=el(root,'div');wrap.style.cssText='overflow:auto;max-height:450px'
+ const table=el(wrap,'table')
+ const tr=table.createTHead().insertRow()
+ headers.forEach(h=>el(tr,'th',h))
+ const body=table.createTBody()
+ for(const row of data){const r=body.insertRow();for(const v of row){const cell=r.insertCell();cell.textContent=v??'—';if(String(v).length>35)cell.style.cssText="white-space:normal;min-width:240px;max-width:310px;overflow-wrap:anywhere";if(typeof v==='string'&&v.startsWith('待'))cell.style.color='#ac5300'}}
+ }
+ if(!actual){
+ const h=fields[1].split('|'),data=groups.map(a=>[a.i.sku_id,a.i.sku_code,a.v.size,num(a.n),a.c.size,num(a.m),fmt(a.g),fmt(a.s),fmt(a.h),fmt(a.t),fmt(a.g+a.s)])
+ el(root,'h2','商品销售明细 · 元')
+ grid(page?h:['产品名称 / SPU',...h],page?data:data.map((r,j)=>[(groups[j].i.product_name||'—')+' / '+(groups[j].i.spu_id||'—'),...r]))
+ dl.disabled=false;dl.title='导出当前预估汇总'
+ dl.onclick=()=>{
+ const quote=v=>'"'+String(v??'').replace(/^([\s]*[=+@-])/,"'$1").replaceAll('"','""')+'"'
+ const csv=[h,...data].map(r=>r.map(quote).join(',')).join('\r\n')
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.download='销售预估_'+start+'_'+end+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+ }
+ }
+ if(page){
+ el(root,'h2','订单明细')
+ const menu=el(root,'div');menu.className='row'
+ const search=el(menu,'input');search.placeholder='查 PO、SKU、商品或运单'
+ const filter=el(menu,'select')
+ for(const s of ['全部状态',...new Set(rows.map(o=>o.order_status))])filter.add(new Option(s,s))
+ const draw=()=>{
+ menu.nextElementSibling?.remove()
+ const data=rows.filter(o=>!filter.selectedIndex||filter.value===o.order_status).flatMap(o=>o.erp_order_items.map(i=>[active.find(s=>s.id===o.store_id)?.name,new Date(Date.parse(o.order_time)+28800000).toISOString().slice(0,19).replace('T',' '),o.po_number,o.fulfillment_type,o.order_status,i.sku_code,i.sku_id,i.product_name,i.quantity??'待核实',i.declared_price_cny??'待补充',o.tracking_number])).filter(r=>r.join(' ').toLowerCase().includes(search.value.trim().toLowerCase()))
+ grid(['店铺','北京时间','订单号','履约','状态','SKU货号','SKU ID','产品','购买件数','申报价','运单号'],data)
+ }
+ search.oninput=filter.onchange=draw;draw()
+ }
+ }catch(e){if(stamp===epoch)root.textContent='订单读取不完整，请刷新后核对登录、明细及读取权限。'}
+}
+
 function render(){
+ epoch++;$('download').disabled=true;$('download').onclick=null
  const a=$('start'),z=$('end'),mode=$('mode').value
  const settings=page>=9
  document.querySelector('.filters').hidden=settings
@@ -231,16 +352,12 @@ function render(){
   detail.textContent='请在最近 365 个完整自然日内选择有效日期，开始日期不能晚于结束日期。';return
  }
  let html=''
- if(page===0){
-  html='<section class="hint"><strong>等待首次同步</strong><p>经营数据尚未同步，指标暂用 — 表示。登记店铺后还需单独完成平台授权。</p><button onclick="go(10)">管理店铺 →</button></section>'
-  html+='<div class="cards">'+[mode,'有效订单','销售件数','推广费比'].map((t,i)=>'<section class="card" style="--c:'+colors[i]+'">'+t+'<b>—</b><small>未接入</small></section>').join('')+'</div>'
-  html+='<div class="charts"><section><h2>'+mode+'趋势 · 元</h2><div class="empty">等待销售数据</div></section><section><h2>销售件数占比</h2><div class="empty">等待商品销量</div></section></div>'
- }
+ if(page<2){if(page)importPanel();sales08();return}
  if(page===5||settings)html+='<section><h2>备货参数</h2><div class="row"><label>到仓周期（天）<input id="lead" type="number" min="1" max="365" value="'+lead+'"></label><label>安全天数<input id="safe" type="number" min="0" max="365" value="'+safe+'"></label><button onclick="applyDays()">临时应用</button></div><p>仅本页有效，刷新后恢复默认。未接入销量和库存，暂不计算建议量。</p></section>'
  $('view').innerHTML=html
- if(page===1)importPanel()
+
  if(settings){
-  detail.innerHTML='<h2>数据接入步骤</h2><p>第一步　已通过管理员身份验证。经营数据尚未接入。</p><p>第二步　在私有环境中授权店铺，核对商品、订单和结算字段。</p><p>第三步　核对首日数据，再开启定时同步和通知。</p><button onclick="go(0)">返回运营总览</button>';return
+  detail.innerHTML='<h2>数据接入步骤</h2><p>第一步　已通过管理员身份验证。订单支持手动导入。</p><p>第二步　在私有环境中授权店铺，核对商品、订单和结算字段。</p><p>第三步　核对首日数据，再开启定时同步和通知。</p><button onclick="go(0)">返回运营总览</button>';return
  }
  let columns=fields[page].replace('|销售额|','|'+mode+'|')
  if(page===1&&$('mode').selectedIndex)columns='SKU ID|SKU货号|有效件数|商品回款|补贴|结算扣减|实际销售额'
@@ -270,7 +387,7 @@ async function loadStores(){
  loadStatus=e.message==='404'?'等待初始化店铺表 erp_stores。执行 02 脚本后点击刷新。':'读取失败，请检查网络、登录状态和店铺表权限。'
  $('shop').replaceChildren(new Option('店铺未载入',''));$('shop').disabled=true;stores=[]
  }
- if(page===10)showStores()
+ if(page===10)showStores();else if(page<2)render()
 }
 function showStores(){
  const d=$('detail')
@@ -319,11 +436,12 @@ function editStore(item){
  }catch(err){if(form.isConnected){$('feedback').textContent=err.message==='409'?'同平台、同站点的店铺名称或 ID 重复。':'保存未确认，请刷新列表核对记录和权限。';$('saveStore').disabled=false}}
  }
 }
+let session=null,busy=false,timer
 range();go(0)
 const host='https://uruanwmuriyjbnxezriu.supabase.co'
 const key='sb_publishable_K4Non1GVILzPW9q2tsKpXA_aplpsoGG'
 const slot='sun-erp.session'
-let session=null,busy=false,timer
+
 function note(t){$('msg').textContent=t}
 function lock(t){
  stores=[];loadStatus='';generation++;$('detail').replaceChildren();$('shop').replaceChildren();$('shop').disabled=true;go(0);
