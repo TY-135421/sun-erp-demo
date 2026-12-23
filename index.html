@@ -1,0 +1,64 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>太阳 ERP · 运营工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#18263d;font:14px Arial,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}aside{position:fixed;width:192px;background:#142238;color:white;height:100%;padding:26px 15px;overflow:auto}strong{font-size:21px}i{color:#ff964b;font-style:normal}aside small{display:block;margin:28px 12px 10px;color:#93a5bf}button,select,input{font:inherit;color:inherit;background:white;border:1px solid #dde3eb;padding:9px 12px;border-radius:8px;cursor:pointer}button:hover{border-color:#ff813a}nav button{display:block;background:none;color:#bbc9dc;border:0;width:100%;text-align:left;padding:13px;margin:3px 0}nav button:hover,nav .on{background:#30405a;color:white;box-shadow:inset 3px 0 #ff893e}main{margin-left:192px;padding:26px 3%}header,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:24px;margin:0}h2{font-size:16px;margin:0 0 18px}small,p{color:#697b91;line-height:1.7}em{font-style:normal;color:#ac4e13;background:#fff0df;padding:6px 10px;border-radius:8px}.primary{background:#ed671e;color:white;border-color:transparent}.filters{margin:22px 0 16px}.cards,.charts{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:16px}.charts{grid-template-columns:1.6fr 1fr}section{background:white;border-radius:14px;padding:20px;border:1px solid #e6eaf1;min-width:0;overflow:auto}b{display:block;font-size:clamp(19px,2vw,30px);margin:12px 0}.card{border-top:3px solid var(--c)}.donut{width:140px;height:140px;border-radius:50%;display:grid;place-items:center;margin:auto}.donut div{background:white;width:106px;height:106px;border-radius:50%;display:grid;place-content:center;text-align:center}.line{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0}.line span:last-child{margin-left:auto}.line u{width:9px;height:9px;border-radius:50%}table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:13px}td,th{text-align:right;padding:13px 11px;border-bottom:1px solid #edf0f5}th{background:#f6f8fb;color:#63738a}td:first-child,th:first-child{text-align:left}tr:hover{background:#fff9f3}svg{width:100%;min-width:440px}text{font:12px Arial;fill:#718197}#view{margin-bottom:14px}label{display:inline-grid;gap:6px}footer{margin:18px 0;color:#79889c;font-size:12px}
+@media(max-width:960px){aside{position:static;width:100%;height:auto;padding:12px}nav{display:flex;overflow:auto}nav button{white-space:nowrap}aside small{display:none}main{margin:0;padding:14px}.cards,.charts{gap:9px;grid-template-columns:repeat(2,1fr)}.charts{grid-template-columns:1fr}section{padding:13px}.filters>*{font-size:12px;padding:8px}}
+</style>
+<aside><strong><i>☀</i> 太阳 ERP</strong><small>跨境电商 · 工作台</small><nav></nav></aside>
+<main><header><h1></h1><div class="row"><em>模拟数据 · 美区</em><button class="primary" id="download">↓ 导出当前 CSV</button></div></header>
+<div class="row filters"><select id="shop" aria-label="店铺"><option>全部店铺</option><option>演示店 A</option><option>演示店 B</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
+<div id="view"></div><section id="detail"></section><footer>太阳 ERP / DEMO 1.0　·　金额单位 CNY　·　日期按北京时间　·　全部记录由浏览器模拟生成，未连接商家后台</footer></main>
+<script>
+const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOString().slice(0,10),last=Date.parse(iso(Date.now()+8*3600000))-day
+const pages=['运营总览','销售管理','商品管理','市场调研','库存管理','备货管理','财务管理','推广管理','风控管理','系统设置'],colors=['#f67531','#396ae4','#16ada1','#9574e6'],names=['折叠泡澡桶','充气学座椅','充气拳击柱','家庭泳池']
+let page=0,rows=[],lead=40,safe=7
+const money=x=>'¥'+x.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}),num=x=>x.toFixed(2)
+document.querySelector('nav').innerHTML=pages.map((p,i)=>'<button onclick="go('+i+')"><i>'+['◫','▤','◇','◎','▦','◷','▣','↗','△','⚙'][i]+'</i>　'+p+'</button>').join('')
+function go(i){page=i;document.querySelectorAll('nav button').forEach((b,j)=>b.classList.toggle('on',i===j));document.querySelector('h1').textContent=pages[i];render()}
+for(const id of ['start','end']){$(id).max=iso(last);$(id).min=iso(last-364*day);$(id).onchange=()=>{$('period').value=0;render()}}
+function range(){if(+$('period').value){$('end').value=iso(last);$('start').value=iso(last-($('period').value-1)*day)}render()}
+$('period').onchange=range;$('shop').onchange=$('mode').onchange=render
+function render(){
+let a=$('start').valueAsNumber,z=$('end').valueAsNumber,n=(z-a)/day+1,actual=$('mode').selectedIndex,s=$('shop').selectedIndex,shops=s?[s]:[1,2]
+$('view').innerHTML='';$('detail').innerHTML='';$('download').disabled=true
+if(!(n>=1&&n<=365&&z<=last&&a>=last-364*day)){$('detail').textContent='请在最近 365 个完整自然日内选择有效日期，开始日期不能晚于结束日期。';return}
+const daily=Array(n).fill(0),risk=[],products=names.map((name,i)=>{
+let price=[118,68,83,196][i],supply=price*1.2,sub=supply<=30*7?20.93:0,orders=0,q=0,c=0,paid=0,ads=0,fine=0,stock=0,way=0
+for(const k of shops){
+stock+=[182,356,84,427][i]+k*11;way+=[60,0,48,0][i]
+for(let j=0;j<n;j++){
+let d=(a/day+j),seed=d*31+k*97+i*13,r=Math.floor((Math.sin(seed*3.7)+1)*4)+[4,7,3,1][i],cancel=seed%6===0?1:0,fee=seed%29===0?15:0
+orders+=r;q+=r;c+=cancel;fine+=fee;ads+=r*(8+i*2)+k
+if(fee)risk.push([iso(d*day),'演示店 '+(k===1?'A':'B'),name,'履约超时',fee,'已扣款'])
+let amount=r*(supply+sub)-(seed%5===0?12:0);paid+=amount;daily[j]+=actual?amount:(r+cancel)*(supply+sub)
+}}
+let estimate=(q+c)*(supply+sub),cost=q*price*.76,rev=actual?paid:estimate
+return {name,id:81001+i,sku:'SUN-0'+(i+1),spu:'SPU-'+(301+i),price,supply,sub,orders,q,c,paid,ads,fine,stock,way,estimate,cost,rev,profit:rev-cost-ads-fine,need:Math.max(0,Math.ceil(q/n*(lead+safe))-stock-way)}
+})
+const sum=f=>products.reduce((v,p)=>v+p[f],0),total=sum('rev'),units=sum('q'),pct=x=>(100*x).toFixed(1)+'%',title=$('mode').value
+let head=['产品名称','SKU 货号','有效件数','取消件数',title,'推广费','费比'],body=products.map(p=>[p.name,p.sku,p.q,p.c,num(p.rev),num(p.ads),pct(p.ads/p.rev)]),note='演示按一单一件计算。预估含取消金额，实际按模拟结算净回款统计。'
+let html='<div class="cards">'+[[title,money(total),'日均 '+money(total/n)],['有效订单',sum('orders'),'取消 '+sum('c')+' 单'],['销售件数',units,'日均 '+(units/n).toFixed(1)+' 件'],['推广费比',pct(sum('ads')/total),'花费 '+money(sum('ads'))]].map(([t,v,h],i)=>'<section class="card" style="--c:'+colors[i]+'">'+t+'<b>'+v+'</b><small>'+h+'</small></section>').join('')+'</div>'
+if(page===0){
+let max=Math.ceil(Math.max(...daily)/500)*500,x=j=>n===1?330:65+530*j/(n-1),y=v=>204-176*v/max,pts=daily.map((v,j)=>x(j)+','+y(v)).join(' '),offset=0
+let gradient=products.map((p,i)=>{let from=offset;offset+=100*p.q/units;return colors[i]+' '+from+'% '+offset+'%'}).join(',')
+html+='<div class="charts"><section><h2>'+title+'趋势 · 元</h2><svg viewBox="0 0 630 242"><defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="#ffab72" stop-opacity=".5"/><stop offset="1" stop-color="#fff"/></linearGradient></defs>'+[0,1,2,3,4].map(i=>'<path stroke="#e7ebf1" d="M65 '+y(i*max/4)+'h535"/><text x="54" text-anchor="end" y="'+(y(i*max/4)+4)+'">'+i*max/4+'</text>').join('')+'<polygon fill="url(#fill)" points="'+x(0)+',204 '+pts+' '+x(n-1)+',204"/><polyline points="'+pts+'" fill="none" stroke="#ef7028" stroke-width="3"/>'+daily.map((v,j)=>'<circle cx="'+x(j)+'" cy="'+y(v)+'" r="'+(n>31?1:4)+'" fill="#ef7028"><title>'+iso(a+j*day)+' '+money(v)+'</title></circle>'+(j%Math.ceil(n/7)?'':'<text text-anchor="middle" x="'+x(j)+'" y="230">'+iso(a+j*day).slice(5)+'</text>')).join('')+'</svg></section><section><h2>销售件数占比</h2><div class="row"><div style="flex:1;min-width:182px">'+products.map((p,i)=>'<div class="line"><u style="background:'+colors[i]+'"></u><span>'+p.name+'<br><small>'+p.sku+' · '+p.spu+'</small></span><span>'+pct(p.q/units)+'</span></div>').join('')+'</div><div class="donut" style="background:conic-gradient('+gradient+')"><div><b>'+units+'</b>总件数</div></div></div></section></div>'
+}
+function table(h,fn,description){head=h.split('|');body=products.map(fn);note=description}
+switch(page){
+case 1:table('SKU ID|SKU货号|有效订单|有效件数|取消订单|取消件数|商品回款|补贴|取消商品回款|取消补贴|销售额预估',p=>[p.id,p.sku,p.orders,p.q,p.c,p.c,num(p.q*p.supply),num(p.q*p.sub),num(p.c*p.supply),num(p.c*p.sub),num(p.estimate)],'固定模拟汇率 7，申报价加 20%，不超过 30 美元补贴 2.99 美元。取消按同款固定单价计算。')
+if(actual)table('SKU ID|SKU货号|有效件数|商品回款|补贴|结算扣减|实际销售额',p=>[p.id,p.sku,p.q,num(p.q*p.supply),num(p.q*p.sub),num(p.q*(p.supply+p.sub)-p.paid),num(p.paid)],'模拟结算已剔除取消单，尚未扣推广、成本和罚款。');break
+case 2:table('商品|SPU|SKU ID|SKU货号|申报价|加价后单价|单件补贴',p=>[p.name,p.spu,p.id,p.sku,p.price,num(p.supply),num(p.sub)],'演示商品库 · 固定单价');break
+case 3:table('商品|调研规格|竞品样本量|竞品中位价 USD|重点关注', (p,i)=>[p.name,['成人款','小熊款','48 英寸','家庭款'][i],12+i,[32,18,22,45][i],['收纳','稳定性','回弹','漏气'][i]],'虚构竞品样本，仅演示调研表结构，未采集市场数据。');break
+case 4:case 5:table('商品|海外仓现货|在途|日均销量|可售天数|建议备货|状态',p=>[p.name,p.stock,p.way,num(p.q/n),num(p.stock*n/p.q),p.need,p.need?'需补货':'充足'],'库存为最新模拟快照，日期仅影响日均销量。建议量 = 日均销量 ×（到仓周期 + 安全天数）向上取整，减现货和在途，最低为 0。');break
+case 6:table('商品|'+title+'|商品及履约成本|推广费|罚款|模拟利润|利润率',p=>[p.name,num(p.rev),num(p.cost),p.ads,p.fine,num(p.profit),pct(p.profit/p.rev)],'合计模拟利润 '+money(sum('profit'))+'。成本按有效件数 × 申报价 × 76% 模拟，预估口径含取消金额，不能用于对账。');break
+case 7:table('商品|推广费|有效件数|单件分摊|费比|销售额 / 推广费',p=>[p.name,p.ads,p.q,num(p.ads/p.q),pct(p.ads/p.rev),num(p.rev/p.ads)],'按有效件数均摊推广费。销售额包含自然成交。');break
+case 8:head=['日期','店铺','商品','违规类型','罚款','状态'];body=risk.sort((a,b)=>b[0].localeCompare(a[0]));note='模拟罚款合计 '+money(sum('fine'));break
+case 9:html='';head=['配置项','当前值'];body=[['数据来源','本地模拟'],['到仓周期',lead],['安全天数',safe],['同步状态','未接入']];note='参数只在当前页面生效，刷新后恢复默认。'
+}
+if(page===5||page===9)html+='<section class="row"><label>到仓周期（天）<input id="lead" type="number" min="1" max="365" value="'+lead+'"></label><label>安全天数<input id="safe" type="number" min="0" max="365" value="'+safe+'"></label><button onclick="applyDays()">应用并重算</button></section>'
+$('view').innerHTML=html;rows=[head,...body];$('download').disabled=false
+$('detail').innerHTML='<h2>'+(page?pages[page]:'商品销售明细')+'</h2><p>'+note+'</p><table>'+rows.map((r,j)=>{let tag=j?'td':'th';return '<tr>'+r.map(v=>'<'+tag+'>'+v+'</'+tag+'>').join('')+'</tr>'}).join('')+'</table>'+(body.length?'':'<p>所选期间暂无记录</p>')
+}
+function applyDays(){let l=$('lead').valueAsNumber,t=$('safe').valueAsNumber;if(!Number.isInteger(l)||!Number.isInteger(t)||l<1||t<0||l>365||t>365)return alert('请填写范围内的整数');lead=l;safe=t;render()}
+$('download').onclick=()=>{let link=document.createElement('a');link.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));link.download='模拟_'+pages[page]+'_'+$('shop').value+'_'+$('mode').value+'_'+$('start').value+'_'+$('end').value+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)}
+go(0);range()
+</script></html>
