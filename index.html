@@ -27,7 +27,176 @@ button:disabled,select:disabled{background:#e7ebf2;color:#65768e;cursor:default;
 <main><header><h1></h1><div class="row"><em>经营数据未接入</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
 <div class="row filters"><select disabled id="shop" aria-label="店铺"><option>尚未绑定店铺</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
 <div id="view"></div><section id="detail"></section><footer>太阳 ERP　·　北京时间　·　管理员工作台</footer></main></div>
-<script>
+<script type="text/plain" id="sql07">-- 07-太阳ERP订单导入（仅创建接口，不导入订单）
+begin;
+-- 取消后平台可能只给出应履约 0，原始购买件数留空待核实
+alter table public.erp_order_items alter column quantity drop not null;
+create or replace function public.erp_import07(shop uuid, mode_name text, lines jsonb, apply_changes boolean default false)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+ x record;
+ o public.erp_orders%rowtype;
+ i public.erp_order_items%rowtype;
+ result jsonb := '[]';
+ action text;
+ qty int;
+begin
+ if not exists(select 1 from public.erp_user_roles where user_id=auth.uid() and enabled and role='super_admin')
+ then raise exception 'denied'; end if;
+ perform 1 from public.erp_stores where id=shop and owner_id=auth.uid() and active
+ and upper(platform)='TEMU' and market in ('美国','美国站') and currency='CNY' for update;
+ if not found or mode_name is null or mode_name not in ('卖家履约','合作对接仓')
+ or lines is null or jsonb_array_length(lines) not between 1 and 500
+ or (select count(distinct v->>'po') from jsonb_array_elements(lines) v)<>jsonb_array_length(lines)
+ then raise exception 'invalid batch'; end if;
+ for x in select * from jsonb_to_recordset(lines) as a(po text,sub text,sku text,skc text,spu text,code text,title text,spec text,
+ st text,n int,created timestamptz,deadline timestamptz,shipped timestamptz,eta timestamptz,received timestamptz,
+ tracking text,parcel text,carrier text,warehouse text)
+ loop
+ if x.po !~ '^PO-[0-9-]+$' or coalesce(x.sub,'') !~ '^[0-9-]+$' or coalesce(x.sku,'') !~ '^[0-9]+$'
+ or x.created is null or x.st is null or x.st not in ('平台处理中','待发货','已发货','已签收','已取消')
+ or x.n is null or x.n<0 or (x.n=0 and x.st<>'已取消') then raise exception 'invalid line'; end if;
+ select * into o from public.erp_orders where store_id=shop and po_number=x.po for update;
+ action:='新增';
+ if found then
+ select * into i from public.erp_order_items where order_id=o.id and source_line_id=x.sub for update;
+ if not found or i.sku_id<>x.sku or o.order_time<>x.created or o.fulfillment_type is distinct from mode_name
+ or (select count(*) from public.erp_order_items where order_id=o.id)<>1
+ or (x.st<>'已取消' and i.quantity is distinct from x.n)
+ or (o.order_status<>x.st and (o.order_status in ('已签收','已取消') or
+ (x.st<>'已取消' and array_position(array['平台处理中','待发货','已发货','已签收'],x.st)
+ < array_position(array['平台处理中','待发货','已发货','已签收'],o.order_status))))
+ or (o.tracking_number is not null and x.tracking is not null and o.tracking_number<>x.tracking)
+ then action:='冲突';
+ elsif o.order_status=x.st and i.fulfillment_quantity=x.n
+ and coalesce(x.tracking,o.tracking_number) is not distinct from o.tracking_number
+ and coalesce(x.shipped,o.shipped_at) is not distinct from o.shipped_at
+ and coalesce(x.received,o.delivered_at) is not distinct from o.delivered_at
+ then action:='重复';
+ else action:='更新'; end if;
+ end if;
+ result:=result||jsonb_build_array(action);
+ if not coalesce(apply_changes,false) or action='重复' then continue; end if;
+ if action='冲突' then raise exception 'conflict'; end if;
+ if action='新增' then
+ insert into public.erp_orders(store_id,po_number,order_time,order_status,fulfillment_type,currency)
+ values(shop,x.po,x.created,x.st,mode_name,'CNY') returning * into o;
+ end if;
+ update public.erp_orders set order_status=x.st,tracking_number=coalesce(x.tracking,tracking_number),
+ package_number=coalesce(x.parcel,package_number),logistics_provider=coalesce(x.carrier,logistics_provider),
+ warehouse_name=coalesce(x.warehouse,warehouse_name),latest_shipping_at=coalesce(x.deadline,latest_shipping_at),
+ shipped_at=coalesce(x.shipped,shipped_at),estimated_delivery_at=coalesce(x.eta,estimated_delivery_at),
+ delivered_at=coalesce(x.received,delivered_at),synced_at=now(),
+ shipping_subsidy_usd=case when x.st='已取消' then 0 else shipping_subsidy_usd end
+ where id=o.id;
+ qty:=case when x.st<>'已取消' then x.n when action='更新' then i.quantity end;
+ insert into public.erp_order_items(order_id,source_line_id,sub_order_number,sku_id,skc_id,spu_id,sku_code,product_name,
+ specification,item_status,quantity,fulfillment_quantity,valid_quantity,cancelled_quantity)
+ values(o.id,x.sub,x.sub,x.sku,x.skc,x.spu,x.code,x.title,x.spec,x.st,qty,x.n,
+ case when x.st='已取消' then 0 else qty end,case when x.st='已取消' then qty else 0 end)
+ on conflict(order_id,source_line_id) do update set item_status=excluded.item_status,
+ fulfillment_quantity=excluded.fulfillment_quantity,valid_quantity=excluded.valid_quantity,
+ cancelled_quantity=excluded.cancelled_quantity;
+ end loop;
+ return result;
+end $$;
+revoke all on function public.erp_import07(uuid,text,jsonb,boolean) from public,anon;
+grant execute on function public.erp_import07(uuid,text,jsonb,boolean) to authenticated;
+commit;
+select '07 已安装' as result;
+</script><script>
+async function readTemu(file,mode){
+ const check=(ok,msg='请使用 TEMU 原始 .xlsx 文件')=>{if(!ok)throw Error(msg)}
+ check(file.size<12000000)
+ const buf=await file.arrayBuffer(),v=new DataView(buf),u=i=>v.getUint16(i,true),d=i=>v.getUint32(i,true)
+ let end=buf.byteLength-22
+ while(end>=0&&d(end)!==0x06054b50)end--
+ check(end>=0)
+ const zip=new Map(),dec=new TextDecoder()
+ for(let j=0,p=d(end+16);j<u(end+10);j++){
+ check(d(p)===0x02014b50)
+ zip.set(dec.decode(buf.slice(p+46,p+46+u(p+28))),p)
+ p+=46+u(p+28)+u(p+30)+u(p+32)
+ }
+ async function xml(name){
+ const p=zip.get(name);check(p!=null&&d(p+24)<16000000)
+ const q=d(p+42),start=q+30+u(q+26)+u(q+28)
+ let stream=new Blob([buf.slice(start,start+d(p+20))]).stream()
+ if(u(p+10)===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'))
+ let total=0
+ const str=await new Response(stream.pipeThrough(new TransformStream({transform(chunk,c){total+=chunk.length;check(total<=16000000);c.enqueue(chunk)}}))).text()
+ check(!str.includes('<!DOCTYPE'))
+ const doc=new DOMParser().parseFromString(str,'application/xml')
+ check(!doc.querySelector('parsererror'));return doc
+ }
+ check([...zip.keys()].filter(k=>/^xl\/worksheets\/sheet\d+\.xml$/.test(k)).length===1)
+ const strings=zip.has('xl/sharedStrings.xml')?[...(await xml('xl/sharedStrings.xml')).querySelectorAll('si')].map(s=>s.textContent):[]
+ const [head,...rows]=[...(await xml('xl/worksheets/sheet1.xml')).querySelectorAll('sheetData row')].map(row=>{
+ const obj={}
+ for(const c of row.querySelectorAll('c')){
+ check(!c.querySelector('f'),'文件包含公式，请使用原始导出文件')
+ const a=c.getAttribute('r').replace(/\d/g,''),t=c.getAttribute('t'),s=c.querySelector('v')?.textContent||''
+ obj[a]=(t==='s'?strings[+s]:t==='inlineStr'?c.textContent:s).trim()
+ }
+ return obj
+ }).filter(r=>Object.values(r).some(Boolean))
+ const cols=Object.fromEntries(Object.entries(head).map(([a,b])=>[b,a]))
+ check(('收货人姓名' in cols)===(mode==='卖家履约'),'履约方式与文件列不符')
+ check(rows.length&&rows.length<=500,'每批支持 1 至 500 行')
+ const seen=new Set()
+ return rows.map((r,k)=>{
+ const get=h=>{check(cols[h],'缺少列 '+h);const s=r[cols[h]];return !s||/^[-—]+$/.test(s)?null:s}
+ const date=h=>{const a=get(h);if(!a)return null;const b=a.replace(' ','T')+'+08:00';check(Number.isFinite(Date.parse(b)),'请核对时间格式');return b}
+ const po=get('订单号'),sub=get('子订单号'),sku=get('SKUID'),n=get('应履约件数'),st=get('订单状态')
+ check(get('站点')==='美国站'&&/^PO-[\d-]+$/.test(po)&&/^[\d-]+$/.test(sub)&&/^\d+$/.test(sku)&&/^\d+$/.test(n)&&date('订单创建时间')&&['已签收','已取消','已发货','待发货','平台处理中'].includes(st)&&(+n>0||st==='已取消'),'请核对第 '+(k+2)+' 行的站点、编号、件数及状态')
+ check(!seen.has(po),'含重复 PO 或多明细订单，暂停整批导入，需核对拆单情况')
+ seen.add(po)
+ return {po,sub,sku,n:+n,st,skc:get('SKCID'),spu:get('SPUID'),title:get('商品名称'),code:get('SKU货号'),spec:get('商品属性'),tracking:get('运单号'),parcel:get('包裹号'),carrier:get('物流商'),warehouse:get('发货仓'),created:date('订单创建时间'),deadline:date('要求最晚发货时间'),shipped:date('实际发货时间'),eta:date('预计送达时间'),received:date('实际签收时间')}
+ })
+}
+function importPanel(){
+ const box=document.createElement('section')
+ $('view').prepend(box)
+ box.innerHTML='<header><strong>订单导入 · TEMU 美国站</strong><button id="getSql">复制 07 安装脚本</button></header><p>请先在上方选择单个店铺。文件未标注店铺，请核对来源。按北京时间读取，每批最多 500 行，限单明细订单。</p><div class="row"><select id="kind"><option>卖家履约</option><option>合作对接仓</option></select><input type="file" id="book" accept=".xlsx"><label>后台订单数 <input id="expected" type="number" min="1" max="500" style="width:85px"></label><button id="preview" class="primary">预览并核对</button></div><p id="status07" role="status"></p><div id="list07" style="max-height:300px;overflow:auto"></div>'
+ const note=$('status07'),list=$('list07'),btn=$('preview'),kind=$('kind'),book=$('book'),count=$('expected')
+ $('getSql').onclick=async()=>{try{await navigator.clipboard.writeText($('sql07').textContent);note.textContent='已复制。请在 Supabase 新建查询，粘贴并运行一次。'}catch{note.textContent='复制失败，请允许剪贴板访问。'}}
+ const reset=()=>{list.replaceChildren();note.textContent=''}
+ kind.onchange=book.onchange=count.oninput=reset
+ const busy=flag=>{for(const el of [btn,kind,book,count])el.disabled=flag}
+ btn.onclick=async()=>{
+ reset()
+ const store=stores.find(s=>s.active&&s.id===$('shop').value),mode=kind.value
+ if(!store||!book.files.length||!count.value)return note.textContent='请选择单个店铺、Excel 文件并填写该批后台订单数。'
+ busy(true)
+ try{
+ const lines=await readTemu(book.files[0],mode)
+ if(lines.length!==+count.value)throw Error('文件 '+lines.length+' 单，与后台数量不符，请检查分页。')
+ if(!box.isConnected)return
+ const rpc=apply_changes=>api('/rest/v1/rpc/erp_import07',session.access_token,{shop:store.id,mode_name:mode,lines,apply_changes})
+ const summary=a=>['新增','更新','重复','冲突'].map(s=>s+' '+a.filter(t=>t===s).length).join(' · ')
+ const title=store.name+' · '+mode+' · '+lines.length+' 单'
+ note.textContent=title+'，正在核对云端…'
+ const actions=await rpc(false)
+ if(!box.isConnected)return
+ note.textContent=title+' ｜ '+summary(actions)+'。文件无申报价格，已有价格保留。取消单原始件数缺失时留空。'
+ const save=document.createElement('button');save.className='primary';save.textContent='确认导入云端'
+ save.disabled=actions.includes('冲突')||actions.every(a=>a==='重复')
+ const table=document.createElement('table');list.append(save,table)
+ const add=values=>{const tr=table.insertRow();for(const val of values)tr.insertCell().textContent=val??'—'}
+ add(['操作','订单号','SKU 货号','状态','应履约件数','下单日期'])
+ lines.forEach((x,k)=>add([actions[k],x.po,x.code,x.st,x.n,x.created.slice(0,10)]))
+ save.onclick=async()=>{
+ if(!confirm('确认文件属于 '+title+'？将写入正式订单表。'))return
+ busy(true);save.disabled=true
+ try{const a=await rpc(true);note.textContent='云端已处理　'+title+' ｜ '+summary(a)+'。请用 06 查询核对。';list.replaceChildren()}
+ catch{note.textContent='导入未确认，请用 06 核对，重新预览后再操作。'}
+ finally{busy(false)}
+ }
+ }catch(e){note.textContent=e.message==='404'?'请先安装 07 脚本，再预览。':/^\d+$/.test(e.message)?'云端核对失败，请检查店铺、权限与 07 脚本。':e.message}
+ finally{busy(false)}
+ }
+}
+
 const $=id=>document.getElementById(id),day=86400000,iso=t=>new Date(t).toISOString().slice(0,10),last=Date.parse(iso(Date.now()+8*3600000))-day
 const pages=['运营总览','销售管理','商品管理','市场调研','库存管理','备货管理','财务管理','推广管理','风控管理','系统设置','店铺管理'],colors=['#f67531','#396ae4','#16ada1','#9574e6']
 let page=0,lead=40,safe=7
@@ -69,6 +238,7 @@ function render(){
  }
  if(page===5||settings)html+='<section><h2>备货参数</h2><div class="row"><label>到仓周期（天）<input id="lead" type="number" min="1" max="365" value="'+lead+'"></label><label>安全天数<input id="safe" type="number" min="0" max="365" value="'+safe+'"></label><button onclick="applyDays()">临时应用</button></div><p>仅本页有效，刷新后恢复默认。未接入销量和库存，暂不计算建议量。</p></section>'
  $('view').innerHTML=html
+ if(page===1)importPanel()
  if(settings){
   detail.innerHTML='<h2>数据接入步骤</h2><p>第一步　已通过管理员身份验证。经营数据尚未接入。</p><p>第二步　在私有环境中授权店铺，核对商品、订单和结算字段。</p><p>第三步　核对首日数据，再开启定时同步和通知。</p><button onclick="go(0)">返回运营总览</button>';return
  }
