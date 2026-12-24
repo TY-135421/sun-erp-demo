@@ -156,6 +156,58 @@ revoke all on function public.erp_import07(uuid,text,jsonb,boolean) from public,
 grant execute on function public.erp_import07(uuid,text,jsonb,boolean) to authenticated;
 commit;
 select '07 已安装' as result;
+</script><script type="text/plain" id="sql13">BEGIN;
+CREATE FUNCTION public.erp_import13(shop uuid, mode_name text, lines jsonb, apply_changes boolean DEFAULT false)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $fn$
+DECLARE
+ x record; o public.erp_orders%rowtype; i public.erp_order_items%rowtype;
+ result jsonb := '[]'; action text; qty int; has_order boolean; has_item boolean;
+ po_id uuid; aggregate_status text;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.erp_user_roles WHERE user_id=auth.uid() AND enabled AND role='super_admin') THEN RAISE EXCEPTION 'denied'; END IF;
+ PERFORM 1 FROM public.erp_stores WHERE id=shop AND owner_id=auth.uid() AND active AND upper(platform)='TEMU' AND market IN ('美国','美国站') AND currency='CNY' FOR UPDATE;
+ IF NOT FOUND OR mode_name IS NULL OR mode_name NOT IN ('卖家履约','合作对接仓') OR jsonb_typeof(lines) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'invalid batch'; END IF;
+ IF jsonb_array_length(lines) NOT BETWEEN 1 AND 500 OR EXISTS(SELECT 1 FROM jsonb_array_elements(lines) v GROUP BY v->>'po',v->>'sub' HAVING count(*)>1) THEN RAISE EXCEPTION 'invalid batch or duplicate suborder'; END IF;
+ BEGIN
+ FOR x IN SELECT * FROM jsonb_to_recordset(lines) AS a(po text,sub text,sku text,skc text,spu text,code text,title text,spec text,st text,n int,created timestamptz,deadline timestamptz,shipped timestamptz,eta timestamptz,received timestamptz,tracking text,parcel text,carrier text,warehouse text)
+ LOOP
+ IF coalesce(x.po,'') !~ '^PO-[0-9-]+$' OR coalesce(x.sub,'') !~ '^[0-9-]+$' OR coalesce(x.sku,'') !~ '^[0-9]+$' OR x.created IS NULL OR x.st IS NULL OR x.st NOT IN ('平台处理中','待发货','已发货','已签收','已取消') OR x.n IS NULL OR x.n<0 OR (x.n=0 AND x.st<>'已取消') THEN RAISE EXCEPTION 'invalid line'; END IF;
+ SELECT * INTO o FROM public.erp_orders WHERE store_id=shop AND po_number=x.po FOR UPDATE;
+ has_order:=FOUND; has_item:=false;
+ IF has_order THEN
+ SELECT * INTO i FROM public.erp_order_items WHERE order_id=o.id AND source_line_id=x.sub FOR UPDATE;
+ has_item:=FOUND;
+ END IF;
+ action:='新增';
+ IF has_order AND (o.order_time IS DISTINCT FROM x.created OR o.fulfillment_type IS DISTINCT FROM mode_name) THEN action:='冲突';
+ ELSIF has_item THEN
+ IF i.sku_id IS DISTINCT FROM x.sku OR (x.st<>'已取消' AND i.quantity IS NOT NULL AND i.quantity IS DISTINCT FROM x.n) OR (i.item_status IS DISTINCT FROM x.st AND (i.item_status IN ('已签收','已取消') OR (x.st<>'已取消' AND array_position(array['平台处理中','待发货','已发货','已签收'],x.st)<array_position(array['平台处理中','待发货','已发货','已签收'],i.item_status)))) THEN action:='冲突';
+ ELSIF i.item_status=x.st AND i.fulfillment_quantity=x.n AND (x.tracking IS NULL OR o.tracking_number=x.tracking) AND (x.shipped IS NULL OR o.shipped_at=x.shipped) AND (x.received IS NULL OR o.delivered_at=x.received) THEN action:='重复';
+ ELSE action:='更新'; END IF;
+ END IF;
+ result:=result||jsonb_build_array(action);
+ IF action='冲突' THEN IF coalesce(apply_changes,false) THEN RAISE EXCEPTION 'conflict: % / %',x.po,x.sub; END IF; CONTINUE; END IF;
+ IF action='重复' THEN CONTINUE; END IF;
+ IF NOT has_order THEN INSERT INTO public.erp_orders(store_id,po_number,order_time,order_status,fulfillment_type,currency) VALUES(shop,x.po,x.created,x.st,mode_name,'CNY') RETURNING * INTO o; END IF;
+ po_id:=o.id;
+ qty:=CASE WHEN x.st<>'已取消' THEN x.n WHEN has_item THEN coalesce(i.quantity,nullif(x.n,0)) ELSE nullif(x.n,0) END;
+ INSERT INTO public.erp_order_items(order_id,source_line_id,sub_order_number,sku_id,skc_id,spu_id,sku_code,product_name,specification,item_status,quantity,fulfillment_quantity,valid_quantity,cancelled_quantity)
+ VALUES(po_id,x.sub,x.sub,x.sku,x.skc,x.spu,x.code,x.title,x.spec,x.st,qty,x.n,CASE WHEN x.st='已取消' THEN 0 ELSE qty END,CASE WHEN x.st='已取消' THEN qty ELSE 0 END)
+ ON CONFLICT(order_id,source_line_id) DO UPDATE SET item_status=excluded.item_status,quantity=coalesce(erp_order_items.quantity,excluded.quantity),fulfillment_quantity=excluded.fulfillment_quantity,valid_quantity=excluded.valid_quantity,cancelled_quantity=excluded.cancelled_quantity;
+ SELECT CASE WHEN bool_and(item_status='已取消') THEN '已取消' WHEN bool_or(item_status='平台处理中' OR item_status IS NULL) THEN '平台处理中' WHEN bool_or(item_status='待发货') THEN '待发货' WHEN bool_or(item_status='已发货') THEN '已发货' ELSE '已签收' END INTO aggregate_status FROM public.erp_order_items WHERE order_id=po_id;
+ UPDATE public.erp_orders SET order_status=aggregate_status,tracking_number=coalesce(tracking_number,x.tracking),package_number=coalesce(package_number,x.parcel),logistics_provider=coalesce(logistics_provider,x.carrier),warehouse_name=coalesce(warehouse_name,x.warehouse),latest_shipping_at=coalesce(latest_shipping_at,x.deadline),shipped_at=coalesce(shipped_at,x.shipped),estimated_delivery_at=coalesce(estimated_delivery_at,x.eta),delivered_at=coalesce(delivered_at,x.received),synced_at=now() WHERE id=po_id;
+ END LOOP;
+ -- Preview uses the same write path inside a subtransaction, then rolls it back.
+ IF NOT coalesce(apply_changes,false) THEN RAISE SQLSTATE 'Z1301' USING MESSAGE='preview rollback'; END IF;
+ EXCEPTION WHEN SQLSTATE 'Z1301' THEN NULL;
+ END;
+ RETURN result;
+END;
+$fn$;
+REVOKE ALL ON FUNCTION public.erp_import13(uuid,text,jsonb,boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.erp_import13(uuid,text,jsonb,boolean) TO authenticated;
+COMMIT;
+SELECT p.proname AS interface, pg_get_function_identity_arguments(p.oid) AS arguments,p.prosecdef AS security_definer,has_function_privilege('anon',p.oid,'EXECUTE') AS anon_execute,has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated_execute FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('erp_import07','erp_import13') ORDER BY p.proname;
 </script><script>
 async function readSettlementSheet(file){
  const check=(ok,msg='请使用 TEMU 原始 .xlsx 文件')=>{if(!ok)throw Error(msg)}
@@ -269,8 +321,8 @@ async function readTemu(file,mode){
  const date=h=>{const a=get(h);if(!a)return null;const b=a.replace(' ','T')+'+08:00';check(Number.isFinite(Date.parse(b)),'请核对时间格式');return b}
  const po=get('订单号'),sub=get('子订单号'),sku=get('SKUID'),n=get('应履约件数'),st=get('订单状态')
  check(get('站点')==='美国站'&&/^PO-[\d-]+$/.test(po)&&/^[\d-]+$/.test(sub)&&/^\d+$/.test(sku)&&/^\d+$/.test(n)&&date('订单创建时间')&&['已签收','已取消','已发货','待发货','平台处理中'].includes(st)&&(+n>0||st==='已取消'),'请核对第 '+(k+2)+' 行的站点、编号、件数及状态')
- check(!seen.has(po),'含重复 PO 或多明细订单，暂停整批导入，需核对拆单情况')
- seen.add(po)
+ const key=JSON.stringify([po,sub]);check(!seen.has(key),'含重复 PO＋子订单号，暂停整批导入')
+ seen.add(key)
  return {po,sub,sku,n:+n,st,skc:get('SKCID'),spu:get('SPUID'),title:get('商品名称'),code:get('SKU货号'),spec:get('商品属性'),tracking:get('运单号'),parcel:get('包裹号'),carrier:get('物流商'),warehouse:get('发货仓'),created:date('订单创建时间'),deadline:date('要求最晚发货时间'),shipped:date('实际发货时间'),eta:date('预计送达时间'),received:date('实际签收时间')}
  })
 }
@@ -318,9 +370,9 @@ function prices10(box){
 function importPanel(){
  const box=document.createElement('section')
  $('view').prepend(box);prices10(box)
- box.innerHTML='<header><strong>订单导入 · TEMU 美国站</strong><button id="getSql">复制 07 安装脚本</button></header><p>请先在上方选择单个店铺。文件未标注店铺，请核对来源。按北京时间读取，每批最多 500 行，限单明细订单。</p><div class="row"><select id="kind"><option>卖家履约</option><option>合作对接仓</option></select><input type="file" id="book" accept=".xlsx"><label>后台订单数 <input id="expected" type="number" min="1" max="500" style="width:85px"></label><button id="preview" class="primary">预览并核对</button></div><p id="status07" role="status"></p><div id="list07" style="max-height:300px;overflow:auto"></div>'
+ box.innerHTML='<header><strong>订单导入 · TEMU 美国站</strong><button id="getSql">复制 13 安装脚本</button></header><p>请先在上方选择单个店铺。文件未标注店铺，请核对来源。按北京时间读取，每批最多 500 条商品明细，支持一票多件；后台订单数填写独立 PO 数。</p><div class="row"><select id="kind"><option>卖家履约</option><option>合作对接仓</option></select><input type="file" id="book" accept=".xlsx"><label>后台订单数 <input id="expected" type="number" min="1" max="500" style="width:85px"></label><button id="preview" class="primary">预览并核对</button></div><p id="status07" role="status"></p><div id="list07" style="max-height:300px;overflow:auto"></div>'
  const note=$('status07'),list=$('list07'),btn=$('preview'),kind=$('kind'),book=$('book'),count=$('expected')
- $('getSql').onclick=async()=>{try{await navigator.clipboard.writeText($('sql07').textContent);note.textContent='已复制。请在 Supabase 新建查询，粘贴并运行一次。'}catch{note.textContent='复制失败，请允许剪贴板访问。'}}
+ $('getSql').onclick=async()=>{try{await navigator.clipboard.writeText($('sql13').textContent);note.textContent='已复制。请在 Supabase 新建查询，粘贴并运行一次。'}catch{note.textContent='复制失败，请允许剪贴板访问。'}}
  const reset=()=>{list.replaceChildren();note.textContent=''}
  kind.onchange=book.onchange=count.oninput=reset
  const busy=flag=>{for(const el of [btn,kind,book,count])el.disabled=flag}
@@ -331,21 +383,24 @@ function importPanel(){
  busy(true)
  try{
  const lines=await readTemu(book.files[0],mode)
- if(lines.length!==+count.value)throw Error('文件 '+lines.length+' 单，与后台数量不符，请检查分页。')
+ const poCount=new Set(lines.map(x=>x.po)).size
+ if(poCount!==+count.value)throw Error('文件 '+poCount+' 笔独立 PO、'+lines.length+' 条明细，与后台订单数不符，请检查分页。')
  if(!box.isConnected)return
- const rpc=apply_changes=>api('/rest/v1/rpc/erp_import07',session.access_token,{shop:store.id,mode_name:mode,lines,apply_changes})
+ const rpc=apply_changes=>api('/rest/v1/rpc/erp_import13',session.access_token,{shop:store.id,mode_name:mode,lines,apply_changes})
  const summary=a=>['新增','更新','重复','冲突'].map(s=>s+' '+a.filter(t=>t===s).length).join(' · ')
- const title=store.name+' · '+mode+' · '+lines.length+' 单'
+ const title=store.name+' · '+mode+' · '+poCount+' 笔 PO · '+lines.length+' 条明细 · 应履约 '+lines.reduce((a,x)=>a+(x.st==='已取消'?0:x.n),0)+' 件'
  note.textContent=title+'，正在核对云端…'
  const actions=await rpc(false)
+ if(!Array.isArray(actions)||actions.length!==lines.length||actions.some(a=>!['新增','更新','重复','冲突'].includes(a)))throw Error('接口返回明细不完整，禁止提交。')
  if(!box.isConnected)return
  note.textContent=title+' ｜ '+summary(actions)+'。文件无申报价格，已有价格保留。取消单原始件数缺失时留空。'
  const save=document.createElement('button');save.className='primary';save.textContent='确认导入云端'
- save.disabled=actions.includes('冲突')||actions.every(a=>a==='重复')
+ save.disabled=true;save.title='13C 测试版：仅预览，待核验后开放正式导入'
+ note.textContent+=' 当前为预览测试版，暂不开放正式写入。'
  const table=document.createElement('table');list.append(save,table)
  const add=values=>{const tr=table.insertRow();for(const val of values)tr.insertCell().textContent=val??'—'}
- add(['操作','订单号','SKU 货号','状态','应履约件数','下单日期'])
- lines.forEach((x,k)=>add([actions[k],x.po,x.code,x.st,x.n,x.created.slice(0,10)]))
+ add(['操作','订单号','子订单号','SKU 货号','状态','应履约件数','下单日期'])
+ lines.forEach((x,k)=>add([actions[k],x.po,x.sub,x.code,x.st,x.n,x.created.slice(0,10)]))
  save.onclick=async()=>{
  if(!confirm('确认文件属于 '+title+'？将写入正式订单表。'))return
  busy(true);save.disabled=true
@@ -353,7 +408,7 @@ function importPanel(){
  catch{note.textContent='导入未确认，请用 06 核对，重新预览后再操作。'}
  finally{busy(false)}
  }
- }catch(e){note.textContent=e.message==='404'?'请先安装 07 脚本，再预览。':/^\d+$/.test(e.message)?'云端核对失败，请检查店铺、权限与 07 脚本。':e.message}
+ }catch(e){note.textContent=e.message==='404'?'请先安装 13 脚本，再预览。':/^\d+$/.test(e.message)?'云端核对失败，请检查店铺、权限与 13 脚本。':e.message}
  finally{busy(false)}
  }
 }
@@ -395,11 +450,11 @@ function summarize(orders){
  const a=groups.get(k)
  if(i.declared_price_cny==null)price++
  if(i.quantity==null)unknown++
- if(off||i.cancelled_quantity>0){
+ if(off||i.item_status==='已取消'||i.cancelled_quantity>0){
  a.c.add(o.id);a.m+=i.cancelled_quantity??NaN;a.h+=cents(i.estimated_cancelled_income_cny)
  a.t+=items.length===1?cents(o.estimated_cancelled_subsidy_cny):NaN
  }
- if(!off){
+ if(!off&&i.item_status!=='已取消'){
  a.v.add(o.id);pieces+=i.valid_quantity??NaN;a.n+=i.valid_quantity??NaN
  a.g+=cents(i.estimated_goods_income_cny);amount+=cents(i.estimated_goods_income_cny)
  a.s+=items.length===1?cents(o.estimated_subsidy_cny):NaN
@@ -420,7 +475,7 @@ async function sales08(){
  if(!active.length){root.textContent='暂无启用店铺';return}
  try{
  const rows=[]
- const q=new URLSearchParams({select:'id,store_id,po_number,order_time,order_status,fulfillment_type,tracking_number,estimated_subsidy_cny,estimated_cancelled_subsidy_cny,erp_order_items(sub_order_number,sku_id,sku_code,spu_id,product_name,quantity,valid_quantity,cancelled_quantity,declared_price_cny,estimated_goods_income_cny,estimated_cancelled_income_cny)',store_id:'in.('+active.map(s=>s.id).join(',')+')',order:'id.asc',limit:'500'})
+ const q=new URLSearchParams({select:'id,store_id,po_number,order_time,order_status,fulfillment_type,tracking_number,estimated_subsidy_cny,estimated_cancelled_subsidy_cny,erp_order_items(item_status,sub_order_number,sku_id,sku_code,spu_id,product_name,quantity,valid_quantity,cancelled_quantity,declared_price_cny,estimated_goods_income_cny,estimated_cancelled_income_cny)',store_id:'in.('+active.map(s=>s.id).join(',')+')',order:'id.asc',limit:'500'})
  q.append('order_time','gte.'+start+'T00:00:00+08:00')
  q.append('order_time','lt.'+new Date(Date.parse(end+'T00:00:00+08:00')+86400000).toISOString())
  for(;;){
@@ -488,10 +543,10 @@ async function sales08(){
  const menu=el(root,'div');menu.className='row'
  const search=el(menu,'input');search.placeholder='查 PO、SKU、商品或运单'
  const filter=el(menu,'select')
- for(const s of ['全部状态',...new Set(rows.map(o=>o.order_status))])filter.add(new Option(s,s))
+ for(const s of ['全部状态',...new Set(rows.flatMap(o=>o.erp_order_items.map(i=>i.item_status||o.order_status)))])filter.add(new Option(s,s))
  const draw=()=>{
  menu.nextElementSibling?.remove()
- const data=rows.filter(o=>!filter.selectedIndex||filter.value===o.order_status).flatMap(o=>o.erp_order_items.map(i=>[active.find(s=>s.id===o.store_id)?.name,new Date(Date.parse(o.order_time)+28800000).toISOString().slice(0,19).replace('T',' '),o.po_number,o.fulfillment_type,o.order_status,i.sku_code,i.sku_id,i.product_name,i.quantity??'待核实',i.declared_price_cny??'待补充',o.tracking_number])).filter(r=>r.join(' ').toLowerCase().includes(search.value.trim().toLowerCase()))
+ const data=rows.flatMap(o=>o.erp_order_items.filter(i=>!filter.selectedIndex||filter.value===(i.item_status||o.order_status)).map(i=>[active.find(s=>s.id===o.store_id)?.name,new Date(Date.parse(o.order_time)+28800000).toISOString().slice(0,19).replace('T',' '),o.po_number,o.fulfillment_type,i.item_status||o.order_status,i.sku_code,i.sku_id,i.product_name,i.quantity??'待核实',i.declared_price_cny??'待补充',o.tracking_number])).filter(r=>r.join(' ').toLowerCase().includes(search.value.trim().toLowerCase()))
  grid(['店铺','北京时间','订单号','履约','状态','SKU货号','SKU ID','产品','购买件数','申报价','运单号'],data)
  }
  search.oninput=filter.onchange=draw;draw()
