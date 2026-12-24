@@ -157,6 +157,74 @@ grant execute on function public.erp_import07(uuid,text,jsonb,boolean) to authen
 commit;
 select '07 已安装' as result;
 </script><script>
+async function readSettlementSheet(file){
+ const check=(ok,msg='请使用 TEMU 原始 .xlsx 文件')=>{if(!ok)throw Error(msg)}
+ check(file.size<12000000)
+ const buf=await file.arrayBuffer(),v=new DataView(buf),u=i=>v.getUint16(i,true),d=i=>v.getUint32(i,true)
+ let end=buf.byteLength-22
+ while(end>=0&&d(end)!==0x06054b50)end--
+ check(end>=0)
+ const zip=new Map(),dec=new TextDecoder()
+ for(let j=0,p=d(end+16);j<u(end+10);j++){
+ check(d(p)===0x02014b50)
+ zip.set(dec.decode(buf.slice(p+46,p+46+u(p+28))),p)
+ p+=46+u(p+28)+u(p+30)+u(p+32)
+ }
+ async function xml(name){
+ const p=zip.get(name);check(p!=null&&d(p+24)<16000000)
+ const q=d(p+42),start=q+30+u(q+26)+u(q+28)
+ let stream=new Blob([buf.slice(start,start+d(p+20))]).stream()
+ if(u(p+10)===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'))
+ let total=0
+ const str=await new Response(stream.pipeThrough(new TransformStream({transform(chunk,c){total+=chunk.length;check(total<=16000000);c.enqueue(chunk)}}))).text()
+ check(!str.includes('<!DOCTYPE'))
+ const doc=new DOMParser().parseFromString(str,'application/xml')
+ check(!doc.querySelector('parsererror'));return doc
+ }
+ check([...zip.keys()].filter(k=>/^xl\/worksheets\/sheet\d+\.xml$/.test(k)).length===1)
+ const strings=zip.has('xl/sharedStrings.xml')?[...(await xml('xl/sharedStrings.xml')).querySelectorAll('si')].map(s=>s.textContent):[]
+ const rows=[...(await xml('xl/worksheets/sheet1.xml')).querySelectorAll('sheetData row')].map(row=>{
+ const obj={}
+ for(const c of row.querySelectorAll('c')){
+ check(!c.querySelector('f'),'文件包含公式，请使用原始导出文件')
+ const a=c.getAttribute('r').replace(/\d/g,''),t=c.getAttribute('t'),s=c.querySelector('v')?.textContent||''
+ obj[a]=(t==='s'?strings[+s]:t==='inlineStr'?c.textContent:s).trim()
+ }
+ return obj
+ }).filter(r=>Object.values(r).some(Boolean))
+ return rows
+}
+
+function settlementPanel(){
+ const box=document.createElement('section');$('view').append(box)
+ box.innerHTML='<header><strong>结算数据导入 · TEMU 美国站</strong></header><p>选择单个店铺，使用原始结算 Excel。待处理款项需填写后台数据快照时间（北京时间），不是下载时间。</p><div class="row"><select id="settKind"><option value="pending">待处理款项</option><option value="settled">已到账流水</option></select><input id="settFile" type="file" accept=".xlsx"><label id="snapLabel">快照时间 <input id="settSnap" type="datetime-local" step="1"></label><button id="settPreview" class="primary">预览并核对</button></div><p id="settNote" role="status"></p><div id="settResult"></div>'
+ const kind=$('settKind'),file=$('settFile'),snap=$('settSnap'),note=$('settNote'),result=$('settResult'),preview=$('settPreview')
+ const reset=()=>{result.replaceChildren();note.textContent='';$('snapLabel').hidden=kind.value!=='pending'}
+ kind.onchange=file.onchange=snap.onchange=reset
+ const busy=v=>[kind,file,snap,preview].forEach(x=>x.disabled=v)
+ preview.onclick=async()=>{
+ reset();const store=stores.find(s=>s.active&&s.id===$('shop').value),k=kind.value
+ if(!store||!file.files.length||k==='pending'&&!snap.value){note.textContent='请选择单个店铺、文件及所需快照时间。';return}
+ busy(true)
+ try{
+ const [h,h2,...raw]=await readSettlementSheet(file.files[0]);const pending=k==='pending'
+ const expected=pending?{A:'PO单号',F:'币种',G:'销售回款',I:'销售冲回',J:'运费回款',K:'运费冲回'}:{A:'结算流水ID',B:'批次号',C:'PO单号',D:'单据号',E:'交易类型',F:'结算金额',M:'币种',N:'总申报价格',R:'活动运费主动减免金额',S:'到账时间'}
+ if(!h2||!Object.entries(expected).every(([a,b])=>h[a]===b)||h2[pending?'B':'G']!=='SKU ID')throw Error('文件表头与结算类型不符')
+ if(!raw.length||raw.length>500)throw Error('每批支持1至500条')
+ const money=(v,required=true)=>{if(!v&&!required)return null;if(!/^-?\d+(\.\d+)?$/.test(v||''))throw Error('金额格式异常');return v}
+ const time=v=>{if(!v)return null;const t=v.replace(' ','T')+'+08:00';if(!Number.isFinite(Date.parse(t)))throw Error('时间格式异常');return t}
+ const rows=raw.map(r=>pending?{po_number:r.A,currency:r.F,sales_income_cny:money(r.G),sales_reversal_cny:money(r.I),shipping_income_cny:money(r.J),shipping_reversal_cny:money(r.K),snapshot_at:time(snap.value)}:{settlement_flow_id:r.A,settlement_batch_no:r.B,po_number:r.C,document_number:r.D,transaction_type:r.E,settlement_amount_cny:money(r.F),sku_id:r.G||null,product_name:r.H||null,sku_code:r.I||null,quantity:r.J||null,declared_price_cny:money(r.K,false),currency:r.M,total_declared_price_cny:money(r.N,false),item_discount_cny:money(r.O,false),store_discount_cny:money(r.P,false),declared_price_discount_cny:money(r.Q,false),activity_discount_cny:money(r.R,false),settled_at:time(r.S)})
+ if(rows.some(r=>r.currency!=='CNY'||!/^PO-[\d-]+$/.test(r.po_number)))throw Error('币种或PO编号异常')
+ const rpc=p_apply=>api('/rest/v1/rpc/erp_import_settlements12',session.access_token,{p_store_id:store.id,p_kind:k,p_rows:rows,p_apply})
+ const cents=v=>Math.round(Number(v)*100),total=rows.reduce((a,r)=>a+(pending?cents(r.sales_income_cny)-Math.abs(cents(r.sales_reversal_cny))+cents(r.shipping_income_cny)-Math.abs(cents(r.shipping_reversal_cny)):cents(r.settlement_amount_cny)),0)
+ const data=await rpc(false);if(!box.isConnected)return
+ const title=store.name+' · '+(pending?'待处理':'已到账')+' · '+rows.length+' 条 · 净额 ¥'+(total/100).toFixed(2)
+ note.textContent=title+' ｜ '+JSON.stringify(data)
+ const save=document.createElement('button');save.className='primary';save.textContent='确认导入结算数据';result.append(save)
+ save.onclick=async()=>{if(!confirm('确认来源店铺与批次：'+title+'？'))return;busy(true);save.disabled=true;try{const a=await rpc(true);note.textContent='已提交：'+JSON.stringify(a);result.replaceChildren()}catch(e){note.textContent='写入未确认，请重新预览核对。错误：'+e.message;result.replaceChildren()}finally{busy(false)}}
+ }catch(e){note.textContent='预览失败：'+e.message}finally{busy(false)}
+ }
+}
 async function readTemu(file,mode){
  const check=(ok,msg='请使用 TEMU 原始 .xlsx 文件')=>{if(!ok)throw Error(msg)}
  check(file.size<12000000)
@@ -446,7 +514,7 @@ function render(){
   detail.textContent='请在最近 365 个完整自然日内选择有效日期，开始日期不能晚于结束日期。';return
  }
  let html=''
- if(page<2){if(page)importPanel();sales08();return}
+ if(page<2){if(page){importPanel();settlementPanel()}sales08();return}
  if(page===5||settings)html+='<section><h2>备货参数</h2><div class="row"><label>到仓周期（天）<input id="lead" type="number" min="1" max="365" value="'+lead+'"></label><label>安全天数<input id="safe" type="number" min="0" max="365" value="'+safe+'"></label><button onclick="applyDays()">临时应用</button></div><p>仅本页有效，刷新后恢复默认。未接入销量和库存，暂不计算建议量。</p></section>'
  $('view').innerHTML=html
 
