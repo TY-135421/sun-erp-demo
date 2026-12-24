@@ -329,9 +329,9 @@ async function readTemu(file,mode){
 function prices10(box){
  const wrap=document.createElement('section')
  box.after(wrap)
- wrap.innerHTML='<header><strong>申报价格同步 · TEMU 美国站</strong><button id="copy10">复制 10 安装脚本</button></header><p id="msg10" role="status">首次使用请先安装 10 号接口。仅补有效订单缺价，保留已核实价格。</p><details><summary>核对订单及同步申报价</summary><p>当前筛选内缺价的有效明细（平台店铺 ID、PO、子订单号、SKU ID）。请从 TEMU 详情核实单价。</p><pre id="need10" style="overflow:auto;max-height:160px"></pre><label>同步数据 · 每行按上方四列加申报价格（CNY），空格或制表符分隔，最多 100 行。按订单标识匹配，不受日期筛选限制。<textarea id="lines10" rows="4" style="display:block;width:100%;margin:10px 0" autocomplete="off"></textarea></label><div class="row"><button id="check10">预览申报价</button><button class="primary" id="apply10" disabled>确认补充空白价格</button></div><pre id="result10" style="overflow:auto;max-height:230px"></pre></details>'
+ wrap.innerHTML='<header><strong>申报价格同步 · TEMU 美国站</strong><button id="copy10">复制 10 安装脚本</button></header><p id="msg10" role="status">仅补有效订单缺价，保留已核实价格。</p><details><summary>核对订单及同步申报价</summary><p>当前筛选内缺价的有效明细（平台店铺 ID、PO、子订单号、SKU ID）。请从 TEMU 详情核实单价。</p><pre id="need10" style="overflow:auto;max-height:160px"></pre><label>同步数据 · 每行按上方四列加申报价格（CNY），空格或制表符分隔，最多 100 行。按订单标识匹配，不受日期筛选限制。<textarea id="lines10" rows="4" style="display:block;width:100%;margin:10px 0" autocomplete="off"></textarea></label><div class="row"><button id="check10">预览申报价</button><button class="primary" id="apply10" disabled>确认补充空白价格</button></div><pre id="result10" style="overflow:auto;max-height:230px"></pre></details>'
  const msg=$('msg10'),input=$('lines10'),check=$('check10'),apply=$('apply10'),out=$('result10')
- $('copy10').onclick=async()=>{try{await navigator.clipboard.writeText($('sql10').textContent);msg.textContent='已复制，请在 Supabase 新建 10 号查询并完整运行一次。'}catch{msg.textContent='未能复制，请允许剪贴板访问。'}}
+ $('copy10').disabled=true;$('copy10').title='旧版安装脚本已停用，避免覆盖自动核算接口';$('copy10').textContent='10 接口已升级'
  let preview=''
  input.oninput=()=>{preview='';apply.disabled=true;out.textContent=''}
  async function run(write){
@@ -372,7 +372,7 @@ function importPanel(){
  $('view').prepend(box);prices10(box)
  box.innerHTML='<header><strong>订单导入 · TEMU 美国站</strong><button id="getSql">复制 13 安装脚本</button></header><p>请先在上方选择单个店铺。文件未标注店铺，请核对来源。按北京时间读取，每批最多 500 条商品明细，支持一票多件；后台订单数填写独立 PO 数。</p><div class="row"><select id="kind"><option>卖家履约</option><option>合作对接仓</option></select><input type="file" id="book" accept=".xlsx"><label>后台订单数 <input id="expected" type="number" min="1" max="500" style="width:85px"></label><button id="preview" class="primary">预览并核对</button></div><p id="status07" role="status"></p><div id="list07" style="max-height:300px;overflow:auto"></div>'
  const note=$('status07'),list=$('list07'),btn=$('preview'),kind=$('kind'),book=$('book'),count=$('expected')
- $('getSql').onclick=async()=>{try{await navigator.clipboard.writeText($('sql13').textContent);note.textContent='已复制。请在 Supabase 新建查询，粘贴并运行一次。'}catch{note.textContent='复制失败，请允许剪贴板访问。'}}
+ $('getSql').disabled=true;$('getSql').title='旧版安装脚本已停用，避免覆盖自动核算接口';$('getSql').textContent='13 接口已升级'
  const reset=()=>{list.replaceChildren();note.textContent=''}
  kind.onchange=book.onchange=count.oninput=reset
  const busy=flag=>{for(const el of [btn,kind,book,count])el.disabled=flag}
@@ -395,17 +395,31 @@ function importPanel(){
  if(!box.isConnected)return
  note.textContent=title+' ｜ '+summary(actions)+'。文件无申报价格，已有价格保留。取消单原始件数缺失时留空。'
  const save=document.createElement('button');save.className='primary';save.textContent='确认导入云端'
- save.disabled=true;save.title='13C 测试版：仅预览，待核验后开放正式导入'
- note.textContent+=' 当前为预览测试版，暂不开放正式写入。'
+ const validActions=a=>Array.isArray(a)&&a.length===lines.length&&a.every(v=>['新增','更新','重复','冲突'].includes(v))
+ const canWrite=!actions.includes('冲突')&&actions.some(a=>a==='新增'||a==='更新')
+ save.disabled=!canWrite;save.title=canWrite?'核对通过，可正式导入':'存在冲突或全部重复，无需提交'
+ note.textContent+=canWrite?' 核对通过，可确认正式导入。':' 存在冲突或全部重复，禁止提交。'
  const table=document.createElement('table');list.append(save,table)
  const add=values=>{const tr=table.insertRow();for(const val of values)tr.insertCell().textContent=val??'—'}
  add(['操作','订单号','子订单号','SKU 货号','状态','应履约件数','下单日期'])
  lines.forEach((x,k)=>add([actions[k],x.po,x.sub,x.code,x.st,x.n,x.created.slice(0,10)]))
  save.onclick=async()=>{
+ if(save.disabled||!canWrite||!box.isConnected||!session||$('shop').value!==store.id)return
  if(!confirm('确认文件属于 '+title+'？将写入正式订单表。'))return
  busy(true);save.disabled=true
- try{const a=await rpc(true);note.textContent='云端已处理　'+title+' ｜ '+summary(a)+'。请用 06 查询核对。';list.replaceChildren();sales08()}
- catch{note.textContent='导入未确认，请用 06 核对，重新预览后再操作。'}
+ let committed=false
+ try{
+ const fresh=await rpc(false)
+ if(!box.isConnected||$('shop').value!==store.id||!session)return
+ if(!validActions(fresh)||fresh.some((a,k)=>a!==actions[k]))throw Error('预览结果已变化，请重新预览。')
+ const a=await rpc(true)
+ if(!validActions(a)||a.includes('冲突'))throw Error('写入返回异常')
+ committed=true
+ const verified=await rpc(false)
+ if(!validActions(verified)||verified.some(v=>v!=='重复'))throw Error('回读不一致')
+ note.textContent='云端已处理　'+title+' ｜ '+summary(a)+'。回读一致 '+verified.length+' 条。'
+ list.replaceChildren();if(box.isConnected)await sales08()
+ }catch(e){note.textContent=committed?'云端已返回写入结果，但回读未确认；请先核对数据库。':e.message==='预览结果已变化，请重新预览。'?e.message:'导入未确认，请先核对数据库，再重新预览。'}
  finally{busy(false)}
  }
  }catch(e){note.textContent=e.message==='404'?'请先安装 13 脚本，再预览。':/^\d+$/.test(e.message)?'云端核对失败，请检查店铺、权限与 13 脚本。':e.message}
