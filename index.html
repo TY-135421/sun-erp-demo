@@ -27,6 +27,58 @@ button:disabled,select:disabled{background:#e7ebf2;color:#65768e;cursor:default;
 <main><header><h1></h1><div class="row"><em>手动导入 · 未自动同步</em><button class="primary" id="download" disabled title="暂无可导出的记录">↓ 导出当前 CSV</button><button id="exit">退出登录</button></div></header>
 <div class="row filters"><select disabled id="shop" aria-label="店铺"><option>尚未绑定店铺</option></select><select id="mode" aria-label="销售口径"><option>预估销售额</option><option>实际销售额</option></select><select id="period" aria-label="日期快查"><option value="1">近一天</option><option value="7" selected>近七天</option><option value="30">近三十天</option><option value="365">近一年</option><option value="0">自定义</option></select><input aria-label="开始日期" type="date" id="start">至<input aria-label="结束日期" type="date" id="end"></div>
 <div id="view"></div><section id="detail"></section><footer>太阳 ERP　·　北京时间　·　管理员工作台</footer></main></div>
+<script type="text/plain" id="sql10">-- 10-太阳ERP订单申报价格自动同步接口（安装不修改订单）
+begin;
+create or replace function public.erp_price10(shop uuid, mall text, lines jsonb, apply_changes boolean default false)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+ x record;
+ rec record;
+ amount numeric;
+ action text;
+ result jsonb := '[]';
+begin
+ if not exists(select 1 from public.erp_user_roles where user_id=auth.uid() and enabled and role='super_admin')
+ then raise exception 'denied'; end if;
+ perform 1 from public.erp_stores where id=shop and owner_id=auth.uid() and active
+ and platform_id=mall and length(trim(mall))>0 and upper(platform)='TEMU' and market in ('美国','美国站') and currency='CNY' for update;
+ if not found then raise exception 'store mismatch'; end if;
+ if jsonb_typeof(lines) is distinct from 'array' or jsonb_array_length(lines) not between 1 and 100
+ then raise exception 'invalid batch'; end if;
+ if exists(select 1 from jsonb_array_elements(lines) v group by v->>'po',v->>'sub' having count(*)>1)
+ then raise exception 'duplicate line'; end if;
+ for x in select * from jsonb_to_recordset(lines) as t(po text,sub text,sku text,price text)
+ loop
+ if coalesce(x.price,'') !~ '^[0-9]{1,7}([.][0-9]{1,4})?$' or coalesce(x.po,'') !~ '^PO-[0-9-]+$'
+ or coalesce(x.sub,'') !~ '^[0-9-]+$' or coalesce(x.sku,'') !~ '^[0-9]+$' then raise exception 'invalid line'; end if;
+ amount:=x.price::numeric;
+ if amount<=0 then raise exception 'invalid amount'; end if;
+ select i.order_id,i.source_line_id,i.declared_price_cny,i.valid_quantity,i.item_status,o.order_status
+ into rec from public.erp_orders o join public.erp_order_items i on i.order_id=o.id
+ where o.store_id=shop and o.po_number=x.po and i.sub_order_number=x.sub and i.source_line_id=x.sub and i.sku_id::text=x.sku
+ for update of o,i;
+ action:=case when not found then '未匹配'
+ when rec.order_status='已取消' or rec.item_status='已取消' or coalesce(rec.valid_quantity,0)<=0 then '非有效单'
+ when rec.declared_price_cny=amount then '已一致'
+ when rec.declared_price_cny is not null then '价格冲突'
+ else '可补充' end;
+ if apply_changes and action='可补充' then
+ update public.erp_order_items set declared_price_cny=amount,price_collected_at=now()
+ where order_id=rec.order_id and source_line_id=rec.source_line_id and declared_price_cny is null
+ returning declared_price_cny into strict rec.declared_price_cny;
+ if rec.declared_price_cny is distinct from amount then raise exception 'precision mismatch'; end if;
+ action:='已补充';
+ elsif apply_changes and action<>'已一致' then raise exception 'batch changed'; end if;
+ result:=result||jsonb_build_array(jsonb_build_object('po',x.po,'sub',x.sub,'sku',x.sku,'price',amount,'action',action));
+ end loop;
+ return result;
+end $$;
+revoke all on function public.erp_price10(uuid,text,jsonb,boolean) from public,anon;
+grant execute on function public.erp_price10(uuid,text,jsonb,boolean) to authenticated;
+notify pgrst,'reload schema';
+commit;
+select '10 已安装' as result;
+</script>
 <script type="text/plain" id="sql07">-- 07-太阳ERP订单导入（仅创建接口，不导入订单）
 begin;
 -- 取消后平台可能只给出应履约 0，原始购买件数留空待核实
@@ -154,9 +206,50 @@ async function readTemu(file,mode){
  return {po,sub,sku,n:+n,st,skc:get('SKCID'),spu:get('SPUID'),title:get('商品名称'),code:get('SKU货号'),spec:get('商品属性'),tracking:get('运单号'),parcel:get('包裹号'),carrier:get('物流商'),warehouse:get('发货仓'),created:date('订单创建时间'),deadline:date('要求最晚发货时间'),shipped:date('实际发货时间'),eta:date('预计送达时间'),received:date('实际签收时间')}
  })
 }
+function prices10(box){
+ const wrap=document.createElement('section')
+ box.after(wrap)
+ wrap.innerHTML='<header><strong>申报价格同步 · TEMU 美国站</strong><button id="copy10">复制 10 安装脚本</button></header><p id="msg10" role="status">首次使用请先安装 10 号接口。仅补有效订单缺价，保留已核实价格。</p><details><summary>核对订单及同步申报价</summary><p>当前筛选内缺价的有效明细（平台店铺 ID、PO、子订单号、SKU ID）。请从 TEMU 详情核实单价。</p><pre id="need10" style="overflow:auto;max-height:160px"></pre><label>同步数据 · 每行按上方四列加申报价格（CNY），空格或制表符分隔，最多 100 行。按订单标识匹配，不受日期筛选限制。<textarea id="lines10" rows="4" style="display:block;width:100%;margin:10px 0" autocomplete="off"></textarea></label><div class="row"><button id="check10">预览申报价</button><button class="primary" id="apply10" disabled>确认补充空白价格</button></div><pre id="result10" style="overflow:auto;max-height:230px"></pre></details>'
+ const msg=$('msg10'),input=$('lines10'),check=$('check10'),apply=$('apply10'),out=$('result10')
+ $('copy10').onclick=async()=>{try{await navigator.clipboard.writeText($('sql10').textContent);msg.textContent='已复制，请在 Supabase 新建 10 号查询并完整运行一次。'}catch{msg.textContent='未能复制，请允许剪贴板访问。'}}
+ let preview=''
+ input.oninput=()=>{preview='';apply.disabled=true;out.textContent=''}
+ async function run(write){
+ const s=stores.find(v=>v.active&&v.id===$('shop').value)
+ if(!s?.platform_id){msg.textContent='请先选择一个已登记平台店铺 ID 的店铺。';return}
+ if(write&&(!preview||preview!==input.value))return
+ check.disabled=apply.disabled=input.disabled=true
+ msg.textContent='正在核对…';out.textContent=''
+ try{
+ const lines=input.value.trim().split(/\r?\n/).map(l=>{
+ const [mall,po,sub,sku,price,extra]=l.trim().split(/\s+/)
+ if(extra||mall!==String(s.platform_id)||!/^PO-[\d-]+$/.test(po||'')||!/^[-\d]+$/.test(sub||'')||!/^\d+$/.test(sku||'')||!/^\d{1,7}(\.\d{1,4})?$/.test(price||'')||Number(price)<=0)throw Error('format')
+ return {po,sub,sku,price}})
+ if(lines.length>100||new Set(lines.map(v=>v.po+'/'+v.sub)).size!==lines.length)throw Error('format')
+ const call=apply_changes=>api('/rest/v1/rpc/erp_price10',session.access_token,{shop:s.id,mall:String(s.platform_id),lines,apply_changes})
+ const data=await call(write)
+ if(data.length!==lines.length)throw Error()
+ out.textContent=data.map(v=>[v.po,v.sub,v.sku,v.price,v.action].join('  ')).join('\n')
+ if(write){
+ const verified=await call(false)
+ if(verified.length!==lines.length||verified.some(v=>v.action!=='已一致'))throw Error()
+ msg.textContent=s.name+' · 已补充 '+data.filter(v=>v.action==='已补充').length+' 条，回读一致 '+verified.length+' 条。'
+ if(wrap.isConnected)await sales08()
+ }else{
+ const n=data.filter(v=>v.action==='可补充').length
+ const ok=data.every(v=>['可补充','已一致'].includes(v.action))
+ msg.textContent=s.name+' · '+(ok?'可补充 '+n+' 条，已一致 '+(data.length-n)+' 条。':'有异常，已阻止提交，请查看逐行结果。')
+ if(ok&&n){preview=input.value;apply.disabled=false}
+ }
+ }catch(e){msg.textContent=e.message==='format'?'检查店铺 ID、五列格式、重复行或数量。':write?'写入或回读未确认，请重新预览核对。':e.message==='404'?'找不到 10 号接口，请确认安装。':'预览失败，请核对登录、店铺权限和接口。'}
+ finally{input.disabled=check.disabled=false}
+ }
+ check.onclick=()=>run(false);apply.onclick=()=>run(true)
+}
+
 function importPanel(){
  const box=document.createElement('section')
- $('view').prepend(box)
+ $('view').prepend(box);prices10(box)
  box.innerHTML='<header><strong>订单导入 · TEMU 美国站</strong><button id="getSql">复制 07 安装脚本</button></header><p>请先在上方选择单个店铺。文件未标注店铺，请核对来源。按北京时间读取，每批最多 500 行，限单明细订单。</p><div class="row"><select id="kind"><option>卖家履约</option><option>合作对接仓</option></select><input type="file" id="book" accept=".xlsx"><label>后台订单数 <input id="expected" type="number" min="1" max="500" style="width:85px"></label><button id="preview" class="primary">预览并核对</button></div><p id="status07" role="status"></p><div id="list07" style="max-height:300px;overflow:auto"></div>'
  const note=$('status07'),list=$('list07'),btn=$('preview'),kind=$('kind'),book=$('book'),count=$('expected')
  $('getSql').onclick=async()=>{try{await navigator.clipboard.writeText($('sql07').textContent);note.textContent='已复制。请在 Supabase 新建查询，粘贴并运行一次。'}catch{note.textContent='复制失败，请允许剪贴板访问。'}}
@@ -259,7 +352,7 @@ async function sales08(){
  if(!active.length){root.textContent='暂无启用店铺';return}
  try{
  const rows=[]
- const q=new URLSearchParams({select:'id,store_id,po_number,order_time,order_status,fulfillment_type,tracking_number,estimated_subsidy_cny,estimated_cancelled_subsidy_cny,erp_order_items(sku_id,sku_code,spu_id,product_name,quantity,valid_quantity,cancelled_quantity,declared_price_cny,estimated_goods_income_cny,estimated_cancelled_income_cny)',store_id:'in.('+active.map(s=>s.id).join(',')+')',order:'id.asc',limit:'500'})
+ const q=new URLSearchParams({select:'id,store_id,po_number,order_time,order_status,fulfillment_type,tracking_number,estimated_subsidy_cny,estimated_cancelled_subsidy_cny,erp_order_items(sub_order_number,sku_id,sku_code,spu_id,product_name,quantity,valid_quantity,cancelled_quantity,declared_price_cny,estimated_goods_income_cny,estimated_cancelled_income_cny)',store_id:'in.('+active.map(s=>s.id).join(',')+')',order:'id.asc',limit:'500'})
  q.append('order_time','gte.'+start+'T00:00:00+08:00')
  q.append('order_time','lt.'+new Date(Date.parse(end+'T00:00:00+08:00')+86400000).toISOString())
  for(;;){
@@ -269,6 +362,7 @@ async function sales08(){
  rows.push(...batch);q.set('id','gt.'+batch.at(-1).id)
  }
  rows.sort((a,b)=>Date.parse(b.order_time)-Date.parse(a.order_time))
+ if(page===1&&$('need10'))$('need10').textContent=!sid?'请选择单个店铺':rows.flatMap(o=>o.erp_order_items.filter(i=>i.valid_quantity>0&&i.declared_price_cny==null).map(i=>[active[0].platform_id,o.po_number,i.sub_order_number,i.sku_id].join('  '))).join('\n')||'暂无待补有效订单'
  const {groups,valid,cancel,pieces,price,unknown,total,daily}=summarize(rows)
  const fmt=n=>Number.isFinite(n)?(n/100).toFixed(2):'待补充',num=n=>Number.isFinite(n)?n:'待核实'
  const el=(p,t,v)=>{const x=document.createElement(t);p.append(x);if(v!=null)x.textContent=v;return x}
@@ -488,3 +582,4 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)v
 if(sessionStorage.getItem(slot))verify()
 else api('/auth/v1/settings').then(o=>note(o.external?.email?'':'请检查邮箱登录配置。')).catch(()=>note('未能确认认证服务连接，请检查网络或项目配置。')).finally(()=>{$('enter').disabled=false})
 </script></html>
+
