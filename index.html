@@ -367,9 +367,48 @@ function prices10(box){
  check.onclick=()=>run(false);apply.onclick=()=>run(true)
 }
 
+
+function jsonOrderPreview18(){
+ const box=document.createElement('section');$('view').append(box);
+ box.innerHTML='<header><strong>订单与物流 JSON 批量预览</strong></header><p>选择已标准化的订单 JSON，按完整 PO 分批预览。此功能不会写入正式订单。</p><div class="row"><input type="file" accept=".json,application/json"><select><option>卖家履约</option><option>合作对接仓</option></select><button class="primary">开始分批预览</button></div><pre role="status" style="white-space:pre-wrap"></pre>';
+ const file=box.querySelector('input'),mode=box.querySelector('select'),btn=box.querySelector('button'),out=box.querySelector('pre');
+ btn.onclick=async()=>{
+ const store=stores.find(s=>s.active&&s.id===$('shop').value);
+ if(!store||!file.files.length)return out.textContent='请选择单个店铺及 JSON 文件。';
+ [file,mode,btn].forEach(e=>e.disabled=true);
+ out.textContent='';
+ try{
+ if(file.files[0].size>20000000)throw Error('文件超过20MB');
+ const d=JSON.parse(await file.files[0].text());
+ if(!d.store||typeof d.store!=='string'||d.store.toLowerCase()!==store.name.toLowerCase())throw Error('文件店铺与当前店铺不一致或缺失');
+ const items=d.items,packages=d.packages,links=d.package_items,fees=d.fees;
+ if(![items,packages,links,fees].every(Array.isArray)||!items.length)throw Error('JSON结构不完整');
+ const groups=new Map(),pkg=new Map(),bad=new Set();
+ for(const i of items){if(!i.po_number||!i.sub_order_number)throw Error('订单编号缺失');if(!groups.has(i.po_number))groups.set(i.po_number,[]);groups.get(i.po_number).push(i);if(+i.platform_status_code===3&&+i.fulfillment_quantity>0)bad.add(i.po_number)}
+ for(const p of packages){if(!groups.has(p.source_po)||pkg.has(p.package_number))throw Error('包裹关联异常');pkg.set(p.package_number,p.source_po)}
+ for(const l of links)if(pkg.get(l.package_number)!==l.po_number||!groups.get(l.po_number)?.some(i=>i.sub_order_number===l.sub_order_number))throw Error('包裹商品关联异常');
+ for(const f of fees)if(!pkg.has(f.package_number))throw Error('费用关联异常');
+ const batches=[];let b=[],n=0;
+ for(const [po,rows] of groups){if(bad.has(po))continue;if(rows.length>200)throw Error('单PO超过批次限制');if(n+rows.length>200){batches.push(b);b=[];n=0}b.push(po);n+=rows.length}
+ if(b.length)batches.push(b);
+ out.textContent='总PO '+groups.size+'；特殊取消待审核 '+bad.size+'；正常批次 '+batches.length+'\n';
+ let ok=0;
+ for(const [idx,batch] of batches.entries()){
+ if(!box.isConnected||!session||$('shop').value!==store.id)throw Error('页面或店铺已切换');
+ const set=new Set(batch),ps=packages.filter(p=>set.has(p.source_po)),keys=new Set(ps.map(p=>p.package_number));
+ const fs=fees.filter(f=>keys.has(f.package_number)).map(f=>({...f,source_record_key:f.source_record_key||f.fee_stage,entry_type:f.entry_type||'charge'}));
+ out.textContent+='第 '+(idx+1)+' 批：'+batch.length+' PO，预览中…\n';
+ try{const result=await api('/rest/v1/rpc/erp_import18_preview',session.access_token,{p_shop:store.id,p_mode:mode.value,p_items:items.filter(i=>set.has(i.po_number)),p_packages:ps,p_links:links.filter(l=>keys.has(l.package_number)),p_fees:fs});
+ if(result?.preview_only!==true)throw Error('预览结果未确认');ok++;out.textContent+='通过（已回滚）\n'}catch(e){out.textContent+='失败：'+e.message+'；继续下一批\n'}
+ }
+ out.textContent+='完成：'+ok+'/'+batches.length+' 批通过；未正式写入。';
+ }catch(e){out.textContent+='停止：'+e.message}finally{[file,mode,btn].forEach(e=>e.disabled=false)}
+ };
+}
+
 function importPanel(){
  const box=document.createElement('section')
- $('view').prepend(box);prices10(box)
+ $('view').prepend(box);prices10(box);jsonOrderPreview18()
  box.innerHTML='<header><strong>订单导入 · TEMU 美国站</strong><button id="getSql">复制 13 安装脚本</button></header><p>请先在上方选择单个店铺。文件未标注店铺，请核对来源。按北京时间读取，每批最多 500 条商品明细，支持一票多件；后台订单数填写独立 PO 数。</p><div class="row"><select id="kind"><option>卖家履约</option><option>合作对接仓</option></select><input type="file" id="book" accept=".xlsx"><label>后台订单数 <input id="expected" type="number" min="1" max="500" style="width:85px"></label><button id="preview" class="primary">预览并核对</button></div><p id="status07" role="status"></p><div id="list07" style="max-height:300px;overflow:auto"></div>'
  const note=$('status07'),list=$('list07'),btn=$('preview'),kind=$('kind'),book=$('book'),count=$('expected')
  $('getSql').disabled=true;$('getSql').title='旧版安装脚本已停用，避免覆盖自动核算接口';$('getSql').textContent='13 接口已升级'
